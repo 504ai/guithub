@@ -236,3 +236,16 @@ export function pruneExpiredSessions(db: Db): number {
     .run(new Date().toISOString());
   return result.changes;
 }
+
+/**
+ * Removes someone's access without deleting them: their songs and blame history
+ * still point at the row. The password hash is replaced with a value scrypt can never
+ * produce, and every session is dropped, so the account cannot be used again until an
+ * admin issues a reset link for it.
+ */
+export function disableUser(db: Db, userId: string): void {
+  db.transaction(() => {
+    db.prepare("UPDATE users SET password_hash = '!' WHERE id = ?").run(userId);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+  })();
+}

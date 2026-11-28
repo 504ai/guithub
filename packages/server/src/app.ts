@@ -165,8 +165,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   /**
    * Changes your own password. There is deliberately no route for an admin to set
    * somebody else's: blame attributes bars to a person, and that only means something
-   * if nobody else can become them. An admin who needs to remove access revokes the
-   * account rather than taking it over.
+   * if nobody else can become them. An admin who needs to remove access disables the
+   * account with the `disable-user` CLI rather than taking it over.
    */
   app.post('/api/me/password', { config: strictLimit }, async (request, reply) => {
     const user = requireUser(request, reply);

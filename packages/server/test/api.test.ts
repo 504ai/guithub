@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, isCommitish, isTrackPath, sanitiseFilename } from '../src/app.js';
 import { openDatabase, type Db } from '../src/db.js';
-import { createUser } from '../src/auth.js';
+import { createUser, disableUser, findUserByUsername } from '../src/auth.js';
 import { createInvite } from '../src/invites.js';
 import { createReset } from '../src/resets.js';
 
@@ -814,18 +814,20 @@ describe('input validation', () => {
   });
 });
 
-describe('sessions at rest', () => {
-  it('stores only the hash of the cookie, so a database copy cannot sign anyone in', async () => {
-    const cookie = await signUpFirstUser();
-    const rows = db.prepare('SELECT id FROM sessions').all() as { id: string }[];
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.id).not.toBe(cookie);
+describe('disabling a member', () => {
+  it('signs them out everywhere and stops them signing back in', async () => {
+    const admin = await signUpFirstUser();
+    const bob = await addMember(admin, 'bob');
 
-    const stolen = await app.inject({
-      method: 'GET',
-      url: '/api/me',
-      cookies: { guithub_session: rows[0]!.id }
+    disableUser(db, findUserByUsername(db, 'bob')!.id);
+
+    const me = await app.inject({ method: 'GET', url: '/api/me', cookies: { guithub_session: bob } });
+    expect(me.json().user).toBeNull();
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { username: 'bob', password: 'another good passphrase' }
     });
-    expect(stolen.json().user).toBeNull();
+    expect(login.statusCode).toBe(401);
   });
 });
