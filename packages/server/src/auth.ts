@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { Db, SessionRow, UserRow } from './db.js';
 
@@ -139,7 +139,10 @@ export async function updatePassword(
     if (keepSessionId === undefined) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
     } else {
-      db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(userId, keepSessionId);
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').run(
+        userId,
+        hashSessionId(keepSessionId)
+      );
     }
   });
   apply();
@@ -189,11 +192,22 @@ const DUMMY_HASH: Promise<string> = hashPassword(randomBytes(24).toString('hex')
 // Sessions
 // ---------------------------------------------------------------------------
 
-export function createSession(db: Db, userId: string): SessionRow {
+/**
+ * The sessions table stores only the SHA-256 of each cookie value, as invites and
+ * resets do with their tokens, so a copy of the database (a backup, a stolen disk)
+ * cannot be used to sign in as anyone.
+ */
+function hashSessionId(sessionId: string): string {
+  return createHash('sha256').update(sessionId).digest('hex');
+}
+
+/** Creates a session and returns the cookie value. Only its hash is stored. */
+export function createSession(db: Db, userId: string): { id: string } {
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  const id = randomBytes(32).toString('base64url');
   const row: SessionRow = {
-    id: randomBytes(32).toString('base64url'),
+    id: hashSessionId(id),
     user_id: userId,
     created_at: now.toISOString(),
     expires_at: expires.toISOString()
@@ -201,19 +215,19 @@ export function createSession(db: Db, userId: string): SessionRow {
   db.prepare(
     'INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (@id, @user_id, @created_at, @expires_at)'
   ).run(row);
-  return row;
+  return { id };
 }
 
 export function findSessionUser(db: Db, sessionId: string): UserRow | null {
   const row = db
     .prepare('SELECT * FROM sessions WHERE id = ? AND expires_at > ?')
-    .get(sessionId, new Date().toISOString()) as SessionRow | undefined;
+    .get(hashSessionId(sessionId), new Date().toISOString()) as SessionRow | undefined;
   if (!row) return null;
   return findUserById(db, row.user_id) ?? null;
 }
 
 export function deleteSession(db: Db, sessionId: string): void {
-  db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+  db.prepare('DELETE FROM sessions WHERE id = ?').run(hashSessionId(sessionId));
 }
 
 export function pruneExpiredSessions(db: Db): number {

@@ -813,3 +813,19 @@ describe('input validation', () => {
     expect(response.statusCode).toBe(400);
   });
 });
+
+describe('sessions at rest', () => {
+  it('stores only the hash of the cookie, so a database copy cannot sign anyone in', async () => {
+    const cookie = await signUpFirstUser();
+    const rows = db.prepare('SELECT id FROM sessions').all() as { id: string }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).not.toBe(cookie);
+
+    const stolen = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      cookies: { guithub_session: rows[0]!.id }
+    });
+    expect(stolen.json().user).toBeNull();
+  });
+});
