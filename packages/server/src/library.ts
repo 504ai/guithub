@@ -78,10 +78,6 @@ export function getSongBySlug(db: Db, slug: string): SongRow | undefined {
   return db.prepare('SELECT * FROM songs WHERE slug = ?').get(slug) as SongRow | undefined;
 }
 
-export function getSongById(db: Db, id: string): SongRow | undefined {
-  return db.prepare('SELECT * FROM songs WHERE id = ?').get(id) as SongRow | undefined;
-}
-
 /**
  * Updates the song index after a version lands. The index is a cache over the git
  * repositories: it makes listing fast, and it can be rebuilt from them at any time.
@@ -114,8 +110,4 @@ export function recordVersion(
     track_count: metadata.tracks.length,
     bar_count: metadata.barCount
   });
-}
-
-export function deleteSong(db: Db, songId: string): void {
-  db.prepare('DELETE FROM songs WHERE id = ?').run(songId);
 }

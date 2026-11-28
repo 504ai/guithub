@@ -201,9 +201,3 @@ export function revokeReset(db: Db, id: string): boolean {
     db.prepare('DELETE FROM password_resets WHERE id = ? AND used_at IS NULL').run(id).changes === 1
   );
 }
-
-export function pruneExpiredResets(db: Db, now = new Date()): number {
-  return db
-    .prepare('DELETE FROM password_resets WHERE used_at IS NULL AND expires_at <= ?')
-    .run(now.toISOString()).changes;
-}
