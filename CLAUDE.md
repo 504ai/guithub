@@ -14,7 +14,7 @@ npm workspaces monorepo (`packages/core`, `packages/server`, `packages/web`). No
 npm install
 npm run build          # core → server → web, in that order (server and web depend on core's dist)
 npm test               # vitest in core and server (web has no tests)
-npm run typecheck
+npm run typecheck      # builds core first, since server and web type-check against its dist
 npm start              # node packages/server/dist/main.js — serves API + built web UI on 127.0.0.1:8080
 ```
 
