@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import { applyScoreTheme, useTheme } from '../theme.js';
+import { PlayerBar, playerSettings } from './PlayerBar.js';
 
 /** How one bar should be marked up in the rendered score. */
 export interface BarHighlight {
@@ -20,6 +21,8 @@ export interface TabViewerProps {
   readonly highlights?: ReadonlyMap<number, BarHighlight>;
   readonly onBarClick?: (bar: number) => void;
   readonly showNotation?: boolean;
+  /** Shows play controls. The soundfont downloads on the first press of Play. */
+  readonly playable?: boolean;
 }
 
 interface Overlay {
@@ -42,7 +45,8 @@ export function TabViewer({
   trackIndex = null,
   highlights,
   onBarClick,
-  showNotation = true
+  showNotation = true,
+  playable = false
 }: TabViewerProps) {
   const { theme } = useTheme();
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -50,6 +54,7 @@ export function TabViewer({
   const [overlays, setOverlays] = useState<Overlay[]>([]);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState('');
+  const [playerApi, setPlayerApi] = useState<alphaTab.AlphaTabApi | null>(null);
 
   // One alphaTab instance per mounted viewer, torn down on unmount.
   useEffect(() => {
@@ -72,11 +77,12 @@ export function TabViewer({
           : alphaTab.StaveProfile.Tab,
         scale: 0.9
       },
-      player: { enablePlayer: false }
+      player: playable ? playerSettings : { enablePlayer: false }
     });
     applyScoreTheme(api.settings, theme);
     api.updateSettings();
     apiRef.current = api;
+    if (playable) setPlayerApi(api);
 
     const collectBounds = (): void => {
       const lookup = api.renderer.boundsLookup;
@@ -106,9 +112,10 @@ export function TabViewer({
 
     return () => {
       apiRef.current = null;
+      setPlayerApi(null);
       api.destroy();
     };
-  }, [showNotation]);
+  }, [showNotation, playable]);
 
   // Load (or reload) the score whenever the source file changes.
   useEffect(() => {
@@ -158,6 +165,7 @@ export function TabViewer({
 
   return (
     <div className="tab-viewer">
+      {playable && status === 'ready' && <PlayerBar api={playerApi} />}
       {status === 'loading' && <p className="tab-viewer__status">Rendering…</p>}
       {status === 'error' && (
         <p className="tab-viewer__status tab-viewer__status--error">{errorMessage}</p>

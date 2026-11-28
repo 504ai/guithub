@@ -52,6 +52,8 @@ export interface Version {
   authorEmail: string;
   date: string;
   message: string;
+  /** A system commit that converted an old song for editing. */
+  conversion?: boolean;
 }
 
 export interface TrackMetadata {

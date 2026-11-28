@@ -1,0 +1,473 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import * as alphaTab from '@coderline/alphatab';
+import {
+  EditError,
+  addNote,
+  deleteNote,
+  exportAlphaTex,
+  importAlphaTex,
+  setFret,
+  setRest,
+  setString,
+  type NotePosition
+} from '@guithub/core';
+import { ApiError, api } from '../api.js';
+import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
+import { applyScoreTheme, useTheme } from '../theme.js';
+
+type Cursor = NotePosition;
+type Op = (score: alphaTab.model.Score) => void;
+
+const RENDER_DELAY_MS = 150;
+const SECOND_DIGIT_MS = 500;
+
+/** Finds the beat a cursor points at, or null when the score has no such beat. */
+function beatAt(score: alphaTab.model.Score, c: Cursor): alphaTab.model.Beat | null {
+  return (
+    score.tracks[c.track]?.staves[c.staff]?.bars[c.bar]?.voices[c.voice]?.beats[c.beat] ?? null
+  );
+}
+
+function stringCount(score: alphaTab.model.Score, c: Cursor): number {
+  return score.tracks[c.track]?.staves[c.staff]?.tuning.length ?? 6;
+}
+
+/**
+ * Click-and-type tab editor. Every edit runs a core operation on a fresh copy of the
+ * score and stores the resulting alphaTex, so undo is a list of texts and what is shown
+ * is exactly what will be saved.
+ */
+export function EditorPage() {
+  const { owner = '', song: songName = '' } = useParams();
+  const slug = `${owner}/${songName}`;
+  const navigate = useNavigate();
+  const { theme } = useTheme();
+  const draftKey = (commit: string) => `guithub-draft:${slug}:${commit}`;
+
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const [atApi, setAtApi] = useState<alphaTab.AlphaTabApi | null>(null);
+  const [baseCommit, setBaseCommit] = useState('');
+  const [history, setHistory] = useState<{ texts: string[]; index: number }>({ texts: [], index: 0 });
+  const [score, setScore] = useState<alphaTab.model.Score | null>(null);
+  const [trackIndex, setTrackIndex] = useState(0);
+  const [cursor, setCursor] = useState<Cursor>({ track: 0, staff: 0, bar: 0, voice: 0, beat: 0, string: 1 });
+  const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [message, setMessage] = useState('');
+  const [status, setStatus] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
+  const midiStale = useRef(false);
+  const digits = useRef<{ text: string; timer: number }>({ text: '', timer: 0 });
+
+  const text = history.texts[history.index] ?? '';
+  const dirty = history.index > 0;
+
+  // Load the newest version (an old song is converted on the server first).
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .openEditor(slug)
+      .then(({ commit, atex }) => {
+        if (cancelled) return;
+        setBaseCommit(commit);
+        setHistory({ texts: [atex], index: 0 });
+        const saved = localStorage.getItem(draftKey(commit));
+        if (saved && saved !== atex) setDraft(saved);
+      })
+      .catch(error => {
+        if (!cancelled) setLoadError(error instanceof Error ? error.message : 'Could not open the editor.');
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+
+  // One alphaTab instance for the page.
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    const instance = new alphaTab.AlphaTabApi(mount, {
+      core: {
+        engine: 'svg',
+        logLevel: alphaTab.LogLevel.Error,
+        fontDirectory: `${import.meta.env.BASE_URL}font/`,
+        includeNoteBounds: true
+      },
+      display: { layoutMode: alphaTab.LayoutMode.Page, staveProfile: alphaTab.StaveProfile.Tab, scale: 1 },
+      player: playerSettings
+    });
+    applyScoreTheme(instance.settings, theme);
+    instance.updateSettings();
+    setAtApi(instance);
+    return () => {
+      setAtApi(null);
+      instance.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadError]);
+
+  // Re-read the current text into a fresh model, shortly after the last change: a
+  // render of a long song takes ~0.5 s, so typing several frets renders once.
+  useEffect(() => {
+    if (!text || !atApi) return;
+    const timer = window.setTimeout(() => {
+      const fresh = importAlphaTex(text);
+      setScore(fresh);
+      atApi.renderScore(fresh, [trackIndex], { reuseViewport: true });
+    }, history.index === 0 && !score ? 0 : RENDER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, atApi, trackIndex]);
+
+  // Keep unsaved edits across a reload, and warn before leaving with them.
+  useEffect(() => {
+    if (!baseCommit) return;
+    if (dirty) localStorage.setItem(draftKey(baseCommit), text);
+    // Undoing every edit clears the draft; a fresh load (one text) must not, or the
+    // draft from last time is gone before it can be restored.
+    else if (history.texts.length > 1) localStorage.removeItem(draftKey(baseCommit));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, dirty, baseCommit]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  // Draw the cursor box around the selected beat once alphaTab has laid it out.
+  const drawCursor = useCallback(() => {
+    if (!atApi?.score) return setBox(null);
+    const beat = beatAt(atApi.score, cursor);
+    const bounds = beat ? atApi.renderer.boundsLookup?.findBeat(beat)?.visualBounds : null;
+    setBox(bounds ? { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h } : null);
+  }, [atApi, cursor]);
+  useEffect(() => {
+    if (!atApi) return;
+    return atApi.renderFinished.on(drawCursor);
+  }, [atApi, drawCursor]);
+  useEffect(drawCursor, [drawCursor]);
+
+  // Clicking a note selects it; clicking elsewhere in a beat selects the beat.
+  useEffect(() => {
+    if (!atApi) return;
+    const position = (beat: alphaTab.model.Beat) => ({
+      track: beat.voice.bar.staff.track.index,
+      staff: beat.voice.bar.staff.index,
+      bar: beat.voice.bar.index,
+      voice: beat.voice.index,
+      beat: beat.index
+    });
+    // Focus the surface so the next key press reaches the editor's shortcuts.
+    const focus = () => surfaceRef.current?.focus({ preventScroll: true });
+    const offNote = atApi.noteMouseDown.on(note => {
+      setCursor({ ...position(note.beat), string: note.string });
+      focus();
+    });
+    const offBeat = atApi.beatMouseDown.on(beat => {
+      setCursor(c => ({ ...c, ...position(beat) }));
+      focus();
+    });
+    return () => {
+      offNote();
+      offBeat();
+    };
+  }, [atApi]);
+
+  const apply = useCallback(
+    (op: Op, describe: string): boolean => {
+      if (!text) return false;
+      try {
+        const copy = importAlphaTex(text);
+        op(copy);
+        const next = exportAlphaTex(copy);
+        if (next === text) return true;
+        setHistory(h => ({ texts: [...h.texts.slice(0, h.index + 1), next], index: h.index + 1 }));
+        midiStale.current = true;
+        setStatus(describe);
+        return true;
+      } catch (error) {
+        setStatus(error instanceof EditError ? error.message : `Could not make that change: ${String(error)}`);
+        return false;
+      }
+    },
+    [text]
+  );
+
+  // alphaTab counts strings from the lowest; tab readers count from the top line.
+  const shown = (string: number) => (score ? stringCount(score, cursor) : 6) - string + 1;
+
+  const noteHere = (): alphaTab.model.Note | null =>
+    (score && beatAt(score, cursor)?.notes.find(n => n.string === cursor.string)) ?? null;
+
+  // Decided on the fresh copy, not the rendered score, which lags an edit by the render delay.
+  const typeFret = (fret: number) =>
+    apply(
+      s =>
+        beatAt(s, cursor)?.notes.some(n => n.string === cursor.string)
+          ? setFret(s, cursor, fret)
+          : addNote(s, cursor, fret),
+      `Fret ${fret} on string ${shown(cursor.string)}`
+    );
+
+  const move = (delta: number) => {
+    if (!score) return;
+    const bars = score.tracks[cursor.track]?.staves[cursor.staff]?.bars ?? [];
+    let { bar, beat } = cursor;
+    beat += delta;
+    while (bar >= 0 && bar < bars.length) {
+      const count = bars[bar]?.voices[cursor.voice]?.beats.length ?? 0;
+      if (beat >= 0 && beat < count) return setCursor(c => ({ ...c, bar, beat }));
+      if (beat < 0) {
+        bar -= 1;
+        beat = (bars[bar]?.voices[cursor.voice]?.beats.length ?? 0) - 1;
+      } else {
+        bar += 1;
+        beat = 0;
+      }
+    }
+  };
+
+  const undo = () => setHistory(h => ({ ...h, index: Math.max(0, h.index - 1) }));
+  const redo = () => setHistory(h => ({ ...h, index: Math.min(h.texts.length - 1, h.index + 1) }));
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if ((event.target as HTMLElement).closest('input, textarea, select')) return;
+    const mod = event.ctrlKey || event.metaKey;
+    const strings = score ? stringCount(score, cursor) : 6;
+    if (/^\d$/.test(event.key) && !mod) {
+      event.preventDefault();
+      const d = digits.current;
+      window.clearTimeout(d.timer);
+      d.text += event.key;
+      const commit = () => {
+        const fret = Number(d.text);
+        d.text = '';
+        typeFret(fret);
+      };
+      // Two digits within half a second make 10-24; one digit commits after the pause.
+      if (d.text.length === 2 || Number(d.text) > 2) commit();
+      else d.timer = window.setTimeout(commit, SECOND_DIGIT_MS);
+      return;
+    }
+    const handled = (() => {
+      switch (true) {
+        case mod && event.key.toLowerCase() === 'z' && event.shiftKey:
+        case mod && event.key.toLowerCase() === 'y':
+          redo();
+          return true;
+        case mod && event.key.toLowerCase() === 'z':
+          undo();
+          return true;
+        case event.key === 'ArrowLeft':
+          move(-1);
+          return true;
+        case event.key === 'ArrowRight':
+          move(1);
+          return true;
+        case event.key === 'ArrowUp' && event.altKey:
+        case event.key === 'ArrowDown' && event.altKey: {
+          const to = cursor.string + (event.key === 'ArrowUp' ? 1 : -1);
+          if (apply(s => setString(s, cursor, to), `Moved to string ${shown(to)}`)) {
+            setCursor(c => ({ ...c, string: Math.min(strings, Math.max(1, to)) }));
+          }
+          return true;
+        }
+        case event.key === 'ArrowUp':
+          setCursor(c => ({ ...c, string: Math.min(strings, c.string + 1) }));
+          return true;
+        case event.key === 'ArrowDown':
+          setCursor(c => ({ ...c, string: Math.max(1, c.string - 1) }));
+          return true;
+        case event.key === 'Delete' || event.key === 'Backspace':
+          apply(s => deleteNote(s, cursor), 'Deleted note');
+          return true;
+        case event.key.toLowerCase() === 'r' && !mod:
+          apply(s => setRest(s, cursor), 'Made a rest');
+          return true;
+        default:
+          return false;
+      }
+    })();
+    if (handled) event.preventDefault();
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setStatus('');
+    try {
+      await api.saveEdit(slug, baseCommit, text, message);
+      localStorage.removeItem(draftKey(baseCommit));
+      setHistory({ texts: [text], index: 0 });
+      navigate(`/${slug}`);
+    } catch (error) {
+      setStatus(
+        error instanceof ApiError && error.status === 409
+          ? `${error.message} Your edits are still here. Open the song in another tab to see what changed, then redo them on the newest version.`
+          : error instanceof Error
+            ? error.message
+            : 'Could not save.'
+      );
+      setSaving(false);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="container">
+        <div className="error-banner">{loadError}</div>
+        <Link to={`/${slug}`}>Back to the song</Link>
+      </div>
+    );
+  }
+
+  const tracks = score?.tracks ?? [];
+  const here = noteHere();
+
+  return (
+    <div className="container container--wide editor" onKeyDown={onKeyDown}>
+      <div className="page-header">
+        <div>
+          <div className="breadcrumb">
+            <Link to={`/${owner}`}>{owner}</Link> / <Link to={`/${slug}`}>{score?.title || songName}</Link> / edit
+          </div>
+          <h1>Editing {score?.title || songName}</h1>
+        </div>
+        <div className="page-header__actions">
+          <input
+            aria-label="What did you change?"
+            placeholder="What did you change?"
+            value={message}
+            maxLength={500}
+            onChange={event => setMessage(event.target.value)}
+          />
+          <button type="button" className="btn btn--primary" disabled={!dirty || saving} onClick={save}>
+            {saving ? 'Saving…' : 'Save version'}
+          </button>
+          <Link
+            className="btn"
+            to={`/${slug}`}
+            onClick={event => {
+              if (dirty && !window.confirm('Discard your unsaved edits?')) event.preventDefault();
+              else if (dirty) localStorage.removeItem(draftKey(baseCommit));
+            }}
+          >
+            {dirty ? 'Discard' : 'Close'}
+          </Link>
+        </div>
+      </div>
+
+      {draft && (
+        <div className="notice" role="status">
+          You have unsaved edits from earlier.{' '}
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setHistory(h => ({ texts: [h.texts[0]!, draft], index: 1 }));
+              setDraft(null);
+            }}
+          >
+            Restore them
+          </button>{' '}
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              localStorage.removeItem(draftKey(baseCommit));
+              setDraft(null);
+            }}
+          >
+            Discard them
+          </button>
+        </div>
+      )}
+
+      {tracks.length > 1 && (
+        <div className="tabs">
+          {tracks.map(track => (
+            <button
+              key={track.index}
+              className={`tab ${trackIndex === track.index ? 'tab--active' : ''}`}
+              onClick={() => {
+                setTrackIndex(track.index);
+                setCursor({ track: track.index, staff: 0, bar: 0, voice: 0, beat: 0, string: 1 });
+              }}
+            >
+              {track.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="editor__toolbar" role="toolbar" aria-label="Edit">
+        <button type="button" className="btn" onClick={undo} disabled={history.index === 0} title="Ctrl+Z">
+          Undo
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={redo}
+          disabled={history.index >= history.texts.length - 1}
+          title="Ctrl+Shift+Z"
+        >
+          Redo
+        </button>
+        <button type="button" className="btn" onClick={() => apply(s => deleteNote(s, cursor), 'Deleted note')} disabled={!here} title="Delete">
+          Delete note
+        </button>
+        <button type="button" className="btn" onClick={() => apply(s => setRest(s, cursor), 'Made a rest')} title="R">
+          Make rest
+        </button>
+        <label className="player-bar__field">
+          Fret
+          <input
+            type="number"
+            min={0}
+            max={30}
+            style={{ width: 64 }}
+            value={here?.fret ?? ''}
+            onChange={event => event.target.value !== '' && typeFret(Number(event.target.value))}
+          />
+        </label>
+        <span className="editor__position" aria-live="polite">
+          Bar {cursor.bar + 1} · beat {cursor.beat + 1} · string {shown(cursor.string)}
+          {here ? ` · fret ${here.fret}` : ' · empty'}
+        </span>
+      </div>
+      <p className="editor__help">
+        Click a note or beat. Type a fret number · ←/→ beat · ↑/↓ string · Alt+↑/↓ move the note to
+        another string · Delete removes · R makes a rest · Ctrl+Z / Ctrl+Shift+Z undo and redo.
+      </p>
+      {status && <p className="editor__status" role="status">{status}</p>}
+
+      <PlayerBar
+        api={atApi}
+        beforePlay={() => {
+          // alphaTab regenerates MIDI only on load; after edits, rebuild it before playing.
+          if (midiStale.current && atApi) {
+            atApi.loadMidiForScore();
+            midiStale.current = false;
+          }
+        }}
+      />
+
+      <div className="tab-viewer">
+        {!score && <p className="tab-viewer__status">Loading…</p>}
+        <div className="tab-viewer__surface" ref={surfaceRef} tabIndex={0} aria-label="Tab. Use the keyboard shortcuts above to edit.">
+          <div ref={mountRef} className="tab-viewer__mount" />
+          {box && (
+            <div
+              className="editor__cursor"
+              style={{ left: box.x - 2, top: box.y - 2, width: box.w + 4, height: box.h + 4 }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

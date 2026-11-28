@@ -7,6 +7,7 @@ import { SongsPage } from './pages/Songs.js';
 import { SongPage } from './pages/Song.js';
 import { ComparePage } from './pages/Compare.js';
 import { BlamePage } from './pages/Blame.js';
+import { EditorPage } from './pages/Editor.js';
 import { NewBandPage, OwnerPage } from './pages/Owner.js';
 import { InvitePage } from './pages/Invite.js';
 import { ResetPage } from './pages/Reset.js';
@@ -102,6 +103,7 @@ function Shell() {
         <Route path="/:owner/:song" element={<SongPage />} />
         <Route path="/:owner/:song/compare" element={<ComparePage />} />
         <Route path="/:owner/:song/blame" element={<BlamePage />} />
+        <Route path="/:owner/:song/edit" element={<EditorPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </div>

@@ -167,3 +167,18 @@ export function recordVersion(
     bar_count: metadata.barCount
   });
 }
+
+export function recordConversion(db: Db, songId: string, commit: string): void {
+  db.prepare('INSERT OR IGNORE INTO conversion_commits (song_id, commit_hash) VALUES (?, ?)').run(
+    songId,
+    commit
+  );
+}
+
+export function conversionCommits(db: Db, songId: string): string[] {
+  return (
+    db.prepare('SELECT commit_hash FROM conversion_commits WHERE song_id = ?').all(songId) as {
+      commit_hash: string;
+    }[]
+  ).map(row => row.commit_hash);
+}

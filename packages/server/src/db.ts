@@ -117,6 +117,15 @@ const MIGRATIONS: readonly string[] = [
 
   ALTER TABLE invites ADD COLUMN band_id TEXT REFERENCES bands(id);
   ALTER TABLE invites ADD COLUMN role TEXT CHECK (role IN ('manager', 'member', 'fan'));
+  `,
+  // Commits that only converted an old song to alphaTex for editing. Blame skips them.
+  // Kept here rather than in git because commit authors and messages are user-supplied.
+  `
+  CREATE TABLE conversion_commits (
+    song_id     TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    commit_hash TEXT NOT NULL,
+    PRIMARY KEY (song_id, commit_hash)
+  );
   `
 ];
 

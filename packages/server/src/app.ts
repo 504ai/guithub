@@ -26,6 +26,8 @@ import {
   getSongByPath,
   listReadableSongs,
   listSongsOf,
+  conversionCommits,
+  recordConversion,
   recordVersion,
   repoDirFor,
   transferSong,
@@ -66,10 +68,14 @@ import {
   revokeReset
 } from './resets.js';
 import { blameTrack, listVersions, readTextAt } from './history.js';
+import { resolveRef } from './git.js';
 import {
   ACCEPTED_EXTENSIONS,
+  CONVERSION_AUTHOR,
+  MAIN_REF,
   UploadError,
   commitVersion,
+  readAlphaTexAt,
   readCanonicalAt,
   readOriginalAt,
   readProvenanceAt
@@ -515,6 +521,37 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { bandId: band.id };
   }
 
+  /**
+   * A song stored before the editor has canonical text derived from its upload; edits
+   * derive it from alphaTex, which spells some things differently. Converting once, as a
+   * system commit that blame skips, keeps the next upload's or edit's diff to real changes.
+   */
+  async function convertIfNeeded(song: OwnedSongRow, userId: string): Promise<void> {
+    const repoDir = repoDirFor(dataDir, song.id);
+    const tip = await resolveRef(repoDir, MAIN_REF);
+    if (!tip || (await readAlphaTexAt(repoDir, tip)) !== null) return;
+    const original = await readOriginalAt(repoDir, tip);
+    if (!original) return;
+    try {
+      const result = await commitVersion({
+        repoDir,
+        bytes: original.bytes,
+        filename: original.filename,
+        message: 'Converted for editing',
+        author: CONVERSION_AUTHOR,
+        source: 'conversion',
+        expectedParent: tip
+      });
+      // shortcut: recorded as a version by whoever triggered it (updated_by); revisit if the UI shows "last edited by".
+      recordVersion(db, song.id, result, userId);
+      recordConversion(db, song.id, result.commit);
+    } catch (error) {
+      // Not convertible (the song stays read-only in the editor), or someone else
+      // committed first: either way the caller carries on with the current tip.
+      if (!(error instanceof UploadError)) throw error;
+    }
+  }
+
   app.get('/api/songs', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
@@ -552,7 +589,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const song = songOr404(user, request, 'read', reply);
     if (!song) return;
     const versions = await listVersions(repoDirFor(dataDir, song.id));
-    return { song: toPublicSong(song), versions, access: songAccess(db, user, song) };
+    const conversions = new Set(conversionCommits(db, song.id));
+    return {
+      song: toPublicSong(song),
+      versions: versions.map(version => ({ ...version, conversion: conversions.has(version.commit) })),
+      access: songAccess(db, user, song)
+    };
   });
 
   /** Moves a song to me or to one of my bands. The git repo does not move. */
@@ -595,6 +637,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       messageField && 'value' in messageField ? String(messageField.value).slice(0, 500) : '';
 
     try {
+      await convertIfNeeded(song, user.id);
       const result = await commitVersion({
         repoDir: repoDirFor(dataDir, song.id),
         bytes,
@@ -603,13 +646,99 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         author: { name: user.displayName, email: user.email }
       });
       recordVersion(db, song.id, result, user.id);
-      return reply.code(201).send({ commit: result.commit, message });
+      return reply.code(201).send({
+        commit: result.commit,
+        message,
+        editable: result.editable,
+        soundChanged: result.soundChanged
+      });
     } catch (error) {
       if (error instanceof UploadError) {
         return reply.code(error.statusCode).send({ error: error.message });
       }
       throw error;
     }
+  });
+
+  /**
+   * Starts an edit: returns the newest version's alphaTex and the commit it belongs to,
+   * which the save must name. An old song is converted first (one system commit).
+   */
+  app.post('/api/songs/:owner/:slug/editable', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'write', reply);
+    if (!song) return;
+
+    await convertIfNeeded(song, user.id);
+    const repoDir = repoDirFor(dataDir, song.id);
+    const tip = await resolveRef(repoDir, MAIN_REF);
+    if (!tip) return reply.code(409).send({ error: 'Upload a first version before editing.' });
+    const atex = await readAlphaTexAt(repoDir, tip);
+    if (atex === null) {
+      return reply.code(422).send({
+        error:
+          "This song can't be edited in the browser: alphaTab, which GuitHub uses to read tabs, can't convert it to its editable form. Uploads still work."
+      });
+    }
+    return { commit: tip, atex };
+  });
+
+  /** Saves edits as a new version. The server re-reads the alphaTex; nothing else is trusted. */
+  app.post(
+    '/api/songs/:owner/:slug/edits',
+    // alphaTex runs several times the size of the binary it came from.
+    { bodyLimit: maxUploadBytes * 4 },
+    async (request, reply) => {
+      const user = requireUser(request, reply);
+      if (!user) return;
+      const song = songOr404(user, request, 'write', reply);
+      if (!song) return;
+      const parsed = z
+        .object({
+          baseCommit: z.string().refine(isCommitish),
+          atex: z.string().min(1).max(maxUploadBytes * 4),
+          message: z.string().max(500).default('')
+        })
+        .safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: 'Bad edit.' });
+
+      try {
+        const result = await commitVersion({
+          repoDir: repoDirFor(dataDir, song.id),
+          bytes: Buffer.from(parsed.data.atex, 'utf8'),
+          filename: 'song.atex',
+          message: parsed.data.message || 'Edited in browser',
+          author: { name: user.displayName, email: user.email },
+          source: 'edit',
+          expectedParent: parsed.data.baseCommit
+        });
+        recordVersion(db, song.id, result, user.id);
+        return reply.code(201).send({ commit: result.commit });
+      } catch (error) {
+        if (error instanceof UploadError) {
+          return reply.code(error.statusCode).send({ error: error.message });
+        }
+        throw error;
+      }
+    }
+  );
+
+  /** What the viewer renders: the alphaTex when the version has one, else the upload. */
+  app.get('/api/songs/:owner/:slug/versions/:commit/score', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'read', reply);
+    if (!song) return;
+    const { commit } = request.params as { commit: string };
+    if (!isCommitish(commit)) return reply.code(400).send({ error: 'Bad version id.' });
+
+    const repoDir = repoDirFor(dataDir, song.id);
+    const atex = await readAlphaTexAt(repoDir, commit);
+    if (atex !== null) return reply.header('content-type', 'text/plain; charset=utf-8').send(atex);
+    const original = await readOriginalAt(repoDir, commit);
+    if (!original) return reply.code(404).send({ error: 'No such version.' });
+    return reply.header('content-type', 'application/octet-stream').send(original.bytes);
   });
 
   /** The canonical form of one version, for rendering and for the diff view. */
@@ -687,7 +816,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if ((await readTextAt(repoDir, commit, query.data.path)) === null) {
       return reply.code(404).send({ error: 'No such track in that version.' });
     }
-    return { blame: await blameTrack(repoDir, commit, query.data.path) };
+    return {
+      blame: await blameTrack(repoDir, commit, query.data.path, conversionCommits(db, song.id))
+    };
   });
 
   // -------------------------------------------------------------------------
