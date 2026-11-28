@@ -1,4 +1,4 @@
-import { gitBuffer, gitText, resolveRef } from './git.js';
+import { git, gitText, resolveRef } from './git.js';
 
 export interface VersionSummary {
   readonly commit: string;
@@ -62,7 +62,7 @@ export async function readFileAt(
   path: string
 ): Promise<Buffer | null> {
   try {
-    return await gitBuffer(repoDir, ['cat-file', 'blob', `${commit}:${path}`]);
+    return await git(repoDir, ['cat-file', 'blob', `${commit}:${path}`]);
   } catch {
     return null;
   }
