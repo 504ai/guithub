@@ -857,3 +857,56 @@ describe('disabling a member', () => {
     expect(login.statusCode).toBe(401);
   });
 });
+
+describe('sessions at rest', () => {
+  it('stores only the hash of the cookie, so a database copy cannot sign anyone in', async () => {
+    const cookie = await signUpFirstUser();
+    const rows = db.prepare('SELECT id FROM sessions').all() as { id: string }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).not.toBe(cookie);
+
+    const stolen = await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      cookies: { guithub_session: rows[0]!.id }
+    });
+    expect(stolen.json().user).toBeNull();
+  });
+});
+
+describe('display names', () => {
+  it('refuses a name git cannot use as an author, which would break every upload', async () => {
+    const admin = await signUpFirstUser();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      cookies: { guithub_session: admin },
+      payload: {
+        username: 'dot',
+        displayName: '<>',
+        email: 'dot@band.test',
+        password: 'another good passphrase'
+      }
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toMatch(/letter or number/);
+  });
+});
+
+describe('rate limiting', () => {
+  it('stops password guessing after ten failed sign-ins', async () => {
+    await signUpFirstUser();
+    const statuses: number[] = [];
+    // signUpFirstUser used one attempt from this address already.
+    for (let i = 0; i < 10; i++) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/login',
+        payload: { username: 'alice', password: 'a wrong guess' }
+      });
+      statuses.push(response.statusCode);
+    }
+    expect(statuses.slice(0, 9).every(status => status === 401)).toBe(true);
+    expect(statuses[9]).toBe(429);
+  });
+});
