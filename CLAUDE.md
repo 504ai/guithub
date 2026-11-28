@@ -1,0 +1,67 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+GuitHub: version control, diff and blame for guitar tablature, as an invite-only website. Users upload Guitar Pro (and MusicXML/Capella) files; the server stores each upload as a git commit and shows bar-level diffs and blame. No audio playback, no CLI for end users.
+
+## Commands
+
+npm workspaces monorepo (`packages/core`, `packages/server`, `packages/web`). Node >= 20.19 (Node 22 recommended).
+
+```sh
+npm install
+npm run build          # core → server → web, in that order (server and web depend on core's dist)
+npm test               # vitest in core and server (web has no tests)
+npm run typecheck
+npm start              # node packages/server/dist/main.js — serves API + built web UI on 127.0.0.1:8080
+```
+
+Single test file / single test:
+
+```sh
+npm test -w @guithub/core -- test/diff.test.ts
+npm test -w @guithub/server -- test/api.test.ts -t "partial test name"
+```
+
+Development: build, run the server (`npm start`, or `npm run dev -w @guithub/server` for `node --watch` on the built output), then `npm run dev -w @guithub/web` — Vite on :5173 proxies `/api` to :8080 so the session cookie behaves as in production. Server changes require `tsc` rebuild (no ts-node).
+
+Server tests resolve `@guithub/core` to its TS source via an alias in `packages/server/vitest.config.ts`, so they do not need a core build. `git` must be on PATH for server tests and runtime.
+
+First admin (no HTTP path exists to create one): `npm run create-admin -- --username alice --name "Alice" --email a@example.com` (password from `GUITHUB_ADMIN_PASSWORD`, else generated and printed).
+
+Debug scripts in `scripts/` import from `packages/core/dist`, so build core first:
+- `node scripts/canon.mjs <file.gp|.atex>` — print the canonical text form
+- `node scripts/difftest.mjs <before> <after>` — print the diff
+- `diff-preview.mjs`, `highlight-preview.mjs`, `render-check.mjs` — HTML render checks without a browser
+
+Server env vars (see `packages/server/src/start.ts`): `GUITHUB_DATA_DIR` (default `./data`), `GUITHUB_PORT`, `GUITHUB_HOST`, `GUITHUB_SECURE_COOKIES`, `GUITHUB_TRUST_PROXY`, `GUITHUB_PUBLIC_URL`, `GUITHUB_WEB_ROOT`.
+
+## Architecture
+
+**Core idea: git is the storage engine, operating on a canonical text projection of the score.**
+
+- Each song is a bare git repo at `<dataDir>/songs/<id>.git` (`server/src/library.ts`). SQLite (`<dataDir>/guithub.db`, better-sqlite3) holds users, sessions, songs, invites, password resets — not music.
+- A version commit (`server/src/songs.ts` `commitVersion`) contains:
+  - `original.<ext>` — the uploaded bytes, untouched (downloads are byte-identical)
+  - `song.json` — metadata, `version.json` — provenance (filename, sha256, canonical format version)
+  - `structure.tab` — one line per bar: time sig, tempo, key, sections, repeats
+  - `tracks/NN-<name>.tab` — **one line per bar** of musical content per track
+- Because line N == bar N, `git blame -M -C` on a track file gives per-bar authorship that survives inserted/moved bars (`server/src/history.ts`). Diffs are *not* git diffs: the server reads canonical files at two commits and runs `diffSongs` from core.
+- Commits are written with plumbing only (`hash-object`, `mktree`, `commit-tree`, `update-ref` with old-value compare-and-swap) — no working tree anywhere, so concurrent uploads are safe (`server/src/git.ts`). Git runs with global/system config disabled and `LC_ALL=C`.
+
+**`packages/core`** (pure, no I/O; depends on alphaTab):
+- `canonical.ts` — alphaTab `Score` → canonical text. Must be a pure, deterministic function: explicit index iteration, stable sorts, locale-free number formatting. Uploads are rejected if re-parsing the same bytes doesn't canonicalize identically. **Any change that alters output bytes must bump `CANONICAL_FORMAT_VERSION` in `types.ts`**, since existing history was written with the old grammar.
+- `tokenize.ts` — parses canonical bar lines back (bracket/quote-aware).
+- `linediff.ts` — prefix/suffix trim + LCS over bar sequences; `diff.ts` — song/track/bar/beat/note diff; `describe.ts` — human wording ("string 5, fret 7 → 9").
+
+**`packages/server`** — Fastify 5. `main.ts` only checks the Node version then dynamically imports `start.ts` (so a native-module ABI mismatch fails legibly — keep it that way). `app.ts` holds all `/api/*` routes (zod validation, rate-limited auth endpoints). `start.ts` serves `packages/web/dist` as an SPA; asset-looking paths 404 instead of falling back to `index.html`. Auth: scrypt passwords, cookie sessions; invite and reset tokens are stored only as SHA-256. `db.ts` migrations are an append-only array tracked by `user_version` — never edit an existing entry.
+
+**`packages/web`** — React 18 + react-router + Vite. `TabViewer.tsx` renders with alphaTab and overlays diff/blame highlights using alphaTab's `boundsLookup` per-bar rectangles. Playback is disabled; the Vite config strips the soundfont and audio worklets from the build.
+
+**Tests** use fixtures in `/fixtures` (`.gp` plus matching `.atex` alphaTex sources). Core tests include property tests (fast-check); server API tests build the app against a temp data dir.
+
+## Deployment
+
+`docker compose up -d --build` with `.env` (`GUITHUB_DOMAIN`, `ACME_EMAIL`): app container behind Caddy for TLS. The container runs as uid 1000 and `./data` must be owned by that uid — git refuses repos owned by another user, and `safe.directory` can't help because global git config is disabled. `scripts/backup.sh` writes a git bundle per song plus a DB copy; `scripts/offsite-backup.sh` pushes that with restic (uses a fixed staging path on purpose so retention works).
