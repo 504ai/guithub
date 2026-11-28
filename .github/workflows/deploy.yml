@@ -1,0 +1,62 @@
+name: Test and deploy
+
+# Every push to main (that is, every merged pull request) is type-checked, tested and
+# built; if all of that passes, the live site at guithub.us is redeployed.
+# Pull requests get the checks only, never a deploy.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # One deploy at a time; a newer merge waits for the running one instead of cutting it off.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    environment:
+      name: production
+      url: https://guithub.us
+    steps:
+      - name: Deploy over SSH
+        # The key's authorized_keys entry forces /usr/local/bin/guithub-deploy on the
+        # server (pull, rebuild, wait for healthy), so no command is sent here.
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            linuxuser@guithub.us
+
+      - name: Check the live site
+        run: |
+          for i in $(seq 1 10); do
+            if curl -fsS https://guithub.us/api/health; then echo; exit 0; fi
+            sleep 5
+          done
+          echo "guithub.us/api/health is not answering" >&2
+          exit 1
