@@ -774,6 +774,32 @@ describe('song lifecycle over HTTP', () => {
     expect(detail.json().versions).toEqual([]);
   });
 
+  it('says plainly when a file is over the size limit', async () => {
+    await app.close();
+    app = await buildApp({ db, dataDir, maxUploadBytes: 1024 * 1024 });
+    await app.ready();
+    const cookie = await signUpFirstUser();
+    const slug = await createSong(cookie, 'Huge');
+    const boundary = '----guithubtest';
+    const payload = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="huge.gp"\r\n` +
+          `Content-Type: application/octet-stream\r\n\r\n`
+      ),
+      Buffer.alloc(2 * 1024 * 1024, 1),
+      Buffer.from(`\r\n--${boundary}--\r\n`)
+    ]);
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/songs/${slug}/versions`,
+      cookies: { guithub_session: cookie },
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload
+    });
+    expect(response.statusCode).toBe(413);
+    expect(response.json().error).toBe('That file is larger than 1 MB.');
+  });
+
   it('gives songs with the same title distinct addresses', async () => {
     const cookie = await signUpFirstUser();
     expect(await createSong(cookie, 'Untitled')).toBe('untitled');

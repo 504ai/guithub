@@ -482,11 +482,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const file = await request.file();
     if (!file) return reply.code(400).send({ error: 'Attach a tab file.' });
 
-    const bytes = await file.toBuffer();
-    if (file.file.truncated) {
-      return reply.code(413).send({
-        error: `That file is larger than ${Math.floor(maxUploadBytes / (1024 * 1024))} MB.`
-      });
+    let bytes: Buffer;
+    try {
+      bytes = await file.toBuffer();
+    } catch (error) {
+      if (error instanceof app.multipartErrors.RequestFileTooLargeError) {
+        return reply.code(413).send({
+          error: `That file is larger than ${Math.floor(maxUploadBytes / (1024 * 1024))} MB.`
+        });
+      }
+      throw error;
     }
 
     const messageField = file.fields['message'];
