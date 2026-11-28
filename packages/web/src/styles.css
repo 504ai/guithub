@@ -184,6 +184,14 @@ button, input, select, textarea { font: inherit; }
   color: var(--text);
   width: 100%;
 }
+/* Inline selects outside a .field (band roles, transfer). */
+select {
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text);
+}
 .field input:focus, .field select:focus, .field textarea:focus {
   outline: 2px solid var(--accent-dim);
   outline-offset: -1px;

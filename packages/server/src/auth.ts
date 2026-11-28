@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { Db, SessionRow, UserRow } from './db.js';
+import { assertNameFree } from './names.js';
 
 const scryptAsync = promisify(scrypt) as (
   password: string,
@@ -107,10 +108,17 @@ export async function prepareUser(db: Db, input: NewUser): Promise<PreparedUser>
     `INSERT INTO users (id, username, display_name, email, password_hash, is_admin, created_at)
      VALUES (@id, @username, @display_name, @email, @password_hash, @is_admin, @created_at)`
   );
-  return { row, publicUser: toPublicUser(row), insert: () => void statement.run(row) };
+  // The namespace check and the insert share a transaction (a savepoint when the
+  // caller already holds one, as redeeming an invite does).
+  const insert = db.transaction(() => {
+    assertNameFree(db, row.username);
+    statement.run(row);
+  });
+  return { row, publicUser: toPublicUser(row), insert: () => insert() };
 }
 
 export async function createUser(db: Db, input: NewUser): Promise<PublicUser> {
+  assertNameFree(db, input.username); // fail before the slow hash; insert re-checks
   const prepared = await prepareUser(db, input);
   prepared.insert();
   return prepared.publicUser;

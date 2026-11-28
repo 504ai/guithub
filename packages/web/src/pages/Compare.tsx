@@ -35,7 +35,8 @@ const KIND_LABELS: Record<ChangeKind, string> = {
 type Layout = 'unified' | 'split';
 
 export function ComparePage() {
-  const { slug = '' } = useParams();
+  const { owner = '', song: songName = '' } = useParams();
+  const slug = `${owner}/${songName}`;
   const [searchParams, setSearchParams] = useSearchParams();
   const [versions, setVersions] = useState<Version[]>([]);
   const [diff, setDiff] = useState<SongDiff | null>(null);
@@ -141,7 +142,7 @@ export function ComparePage() {
       <div className="page-header">
         <div>
           <div className="breadcrumb">
-            <Link to="/">Songs</Link> / <Link to={`/songs/${slug}`}>{slug}</Link> / Compare
+            <Link to="/">Songs</Link> / <Link to={`/${slug}`}>{slug}</Link> / Compare
           </div>
           <h1>Compare versions</h1>
         </div>

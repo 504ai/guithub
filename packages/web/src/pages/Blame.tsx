@@ -16,7 +16,8 @@ type Mode = 'author' | 'age';
  * with the person who wrote a part even after it is rearranged.
  */
 export function BlamePage() {
-  const { slug = '' } = useParams();
+  const { owner = '', song: songName = '' } = useParams();
+  const slug = `${owner}/${songName}`;
   const [searchParams, setSearchParams] = useSearchParams();
   const [versions, setVersions] = useState<Version[]>([]);
   const [canonical, setCanonical] = useState<CanonicalSong | null>(null);
@@ -25,7 +26,7 @@ export function BlamePage() {
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<Mode>('author');
   const [trackPath, setTrackPath] = useState<string | null>(null);
-  const colorFor = useAuthorColor();
+  const colorFor = useAuthorColor(versions);
 
   const commit = searchParams.get('v') ?? '';
 
@@ -116,7 +117,7 @@ export function BlamePage() {
       <div className="page-header">
         <div>
           <div className="breadcrumb">
-            <Link to="/">Songs</Link> / <Link to={`/songs/${slug}`}>{slug}</Link> / Blame
+            <Link to="/">Songs</Link> / <Link to={`/${slug}`}>{slug}</Link> / Blame
           </div>
           <h1>Who wrote what</h1>
           <p>Every bar coloured by the person who last changed it.</p>

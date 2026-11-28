@@ -71,6 +71,52 @@ const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX password_resets_pending ON password_resets(used_at, expires_at);
   CREATE INDEX password_resets_user ON password_resets(user_id);
+  `,
+  // Bands, and songs owned by a user or a band. Clean slate: existing song rows are
+  // dropped (their bare repos are orphaned), since slugs are no longer global.
+  `
+  CREATE TABLE bands (
+    id         TEXT PRIMARY KEY,
+    slug       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES users(id)
+  );
+
+  CREATE TABLE band_members (
+    band_id  TEXT NOT NULL REFERENCES bands(id) ON DELETE CASCADE,
+    user_id  TEXT NOT NULL REFERENCES users(id),
+    role     TEXT NOT NULL CHECK (role IN ('manager', 'member', 'fan')),
+    added_at TEXT NOT NULL,
+    added_by TEXT REFERENCES users(id),
+    PRIMARY KEY (band_id, user_id)
+  );
+  CREATE INDEX band_members_user ON band_members(user_id);
+
+  DROP TABLE songs;
+  CREATE TABLE songs (
+    id            TEXT PRIMARY KEY,
+    slug          TEXT NOT NULL COLLATE NOCASE,
+    owner_user_id TEXT REFERENCES users(id),
+    owner_band_id TEXT REFERENCES bands(id),
+    title         TEXT NOT NULL,
+    artist        TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    created_by    TEXT NOT NULL REFERENCES users(id),
+    updated_at    TEXT NOT NULL,
+    updated_by    TEXT REFERENCES users(id),
+    head_commit   TEXT,
+    version_count INTEGER NOT NULL DEFAULT 0,
+    track_count   INTEGER NOT NULL DEFAULT 0,
+    bar_count     INTEGER NOT NULL DEFAULT 0,
+    CHECK ((owner_user_id IS NULL) != (owner_band_id IS NULL))
+  );
+  CREATE UNIQUE INDEX songs_band_slug ON songs(owner_band_id, slug) WHERE owner_band_id IS NOT NULL;
+  CREATE UNIQUE INDEX songs_user_slug ON songs(owner_user_id, slug) WHERE owner_user_id IS NOT NULL;
+  CREATE INDEX songs_updated ON songs(updated_at DESC);
+
+  ALTER TABLE invites ADD COLUMN band_id TEXT REFERENCES bands(id);
+  ALTER TABLE invites ADD COLUMN role TEXT CHECK (role IN ('manager', 'member', 'fan'));
   `
 ];
 
@@ -121,6 +167,8 @@ export interface SessionRow {
 export interface SongRow {
   id: string;
   slug: string;
+  owner_user_id: string | null;
+  owner_band_id: string | null;
   title: string;
   artist: string;
   created_at: string;
@@ -131,4 +179,19 @@ export interface SongRow {
   version_count: number;
   track_count: number;
   bar_count: number;
+}
+
+/** A song row joined with its owner's name (username or band slug). */
+export interface OwnedSongRow extends SongRow {
+  owner_name: string;
+}
+
+export type BandRole = 'manager' | 'member' | 'fan';
+
+export interface BandRow {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: string;
+  created_by: string;
 }

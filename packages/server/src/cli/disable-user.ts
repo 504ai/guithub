@@ -9,6 +9,7 @@
 import { join, resolve } from 'node:path';
 import { openDatabase } from '../db.js';
 import { disableUser, findUserByUsername } from '../auth.js';
+import { soleManagerBands } from '../bands.js';
 
 const index = process.argv.indexOf('--username');
 const username = index >= 0 ? process.argv[index + 1] : undefined;
@@ -27,6 +28,13 @@ try {
   } else {
     disableUser(db, user.id);
     console.log(`Disabled "${user.username}" and signed out all of their sessions.`);
+    const orphaned = soleManagerBands(db, user.id);
+    if (orphaned.length > 0) {
+      console.warn(
+        `Warning: "${user.username}" was the only manager of: ${orphaned.map(band => band.slug).join(', ')}.` +
+          ' Nobody can manage those bands until they are re-enabled.'
+      );
+    }
   }
 } finally {
   db.close();
