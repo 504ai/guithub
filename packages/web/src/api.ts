@@ -1,5 +1,8 @@
 import type {
+  Access,
   Band,
+  BandMember,
+  BandRole,
   BlameLine,
   OwnerPage,
   CanonicalSong,
@@ -73,17 +76,23 @@ export const api = {
 
   listInvites: () => request<{ invites: Invite[] }>('/api/invites'),
 
-  createInvite: (label: string) =>
+  /** A plain invite (admins), or one into a band with a role. */
+  createInvite: (label: string, band?: { band: string; role: BandRole }) =>
     request<{ invite: Invite; url: string; expiresInDays: number }>(
       '/api/invites',
-      json({ label })
+      json({ label, ...band })
     ),
 
   revokeInvite: (id: string) =>
     request<{ ok: boolean }>(`/api/invites/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   checkInvite: (token: string) =>
-    request<{ ok: boolean; label: string }>(`/api/invites/${encodeURIComponent(token)}`),
+    request<{
+      ok: boolean;
+      label: string;
+      band: { slug: string; name: string } | null;
+      role: BandRole | null;
+    }>(`/api/invites/${encodeURIComponent(token)}`),
 
   acceptInvite: (input: {
     token: string;
@@ -119,10 +128,47 @@ export const api = {
   createBand: (slug: string, name: string) =>
     request<{ band: Band }>('/api/bands', json({ slug, name })),
 
+  renameBand: (slug: string, name: string) =>
+    request<{ band: Band }>(`/api/bands/${encodeURIComponent(slug)}`, {
+      ...json({ name }),
+      method: 'PATCH'
+    }),
+
+  addBandMember: (slug: string, username: string, role: BandRole) =>
+    request<{ members: BandMember[] }>(
+      `/api/bands/${encodeURIComponent(slug)}/members`,
+      json({ username, role })
+    ),
+
+  setBandRole: (slug: string, username: string, role: BandRole) =>
+    request<{ members: BandMember[] }>(
+      `/api/bands/${encodeURIComponent(slug)}/members/${encodeURIComponent(username)}`,
+      { ...json({ role }), method: 'PATCH' }
+    ),
+
+  /** Removes a member; on yourself, this is leaving the band. */
+  removeBandMember: (slug: string, username: string) =>
+    request<{ members: BandMember[] }>(
+      `/api/bands/${encodeURIComponent(slug)}/members/${encodeURIComponent(username)}`,
+      { method: 'DELETE' }
+    ),
+
+  listBandInvites: (slug: string) =>
+    request<{ invites: Invite[] }>(`/api/bands/${encodeURIComponent(slug)}/invites`),
+
+  revokeBandInvite: (slug: string, id: string) =>
+    request<{ ok: boolean }>(
+      `/api/bands/${encodeURIComponent(slug)}/invites/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  transferSong: (slug: string, to: string) =>
+    request<{ song: Song }>(`/api/songs/${songPath(slug)}/transfer`, json({ to })),
+
   getOwner: (name: string) => request<OwnerPage>(`/api/owners/${encodeURIComponent(name)}`),
 
   getSong: (slug: string) =>
-    request<{ song: Song; versions: Version[] }>(`/api/songs/${songPath(slug)}`),
+    request<{ song: Song; versions: Version[]; access: Access }>(`/api/songs/${songPath(slug)}`),
 
   getVersion: (slug: string, commit: string) =>
     request<{ canonical: CanonicalSong; provenance: Provenance | null }>(

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.js';
 import { useAuth } from '../auth.js';
 import { timeUntil } from '../format.js';
-import type { Invite, PasswordReset, User } from '../types.js';
+import type { BandRole, Invite, PasswordReset, User } from '../types.js';
 
 export function LoginPage() {
   const { signIn } = useAuth();
@@ -259,6 +259,7 @@ export function MembersPage() {
                       <span className="version-row__main">
                         <span className="version-row__message">{item.label || 'Unlabelled'}</span>
                         <span className="version-row__meta">
+                          {item.band && `${item.band} · ${item.role} · `}
                           expires {timeUntil(item.expiresAt)}
                         </span>
                       </span>

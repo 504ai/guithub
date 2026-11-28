@@ -31,7 +31,7 @@ Server tests resolve `@guithub/core` to its TS source via an alias in `packages/
 
 First admin (no HTTP path exists to create one): `npm run create-admin -- --username alice --name "Alice" --email a@example.com` (password from `GUITHUB_ADMIN_PASSWORD`, else generated and printed).
 
-Remove a member's access: `npm run disable-user -- --username bob` (keeps the account and history, drops all sessions; an admin reset link re-enables it).
+Remove a member's access: `npm run disable-user -- --username bob` (keeps the account and history, drops all sessions; an admin reset link re-enables it; warns if they were a band's only manager).
 
 Debug scripts in `scripts/` import from `packages/core/dist`, so build core first:
 - `node scripts/canon.mjs <file.gp|.atex>` — print the canonical text form
@@ -45,7 +45,7 @@ Server env vars (see `packages/server/src/start.ts`): `GUITHUB_DATA_DIR` (defaul
 **Core idea: git is the storage engine, operating on a canonical text projection of the score.**
 
 - Each song is a bare git repo at `<dataDir>/songs/<id>.git` (`server/src/library.ts`). SQLite (`<dataDir>/guithub.db`, better-sqlite3) holds users, sessions, bands, songs, invites, password resets — not music.
-- **Ownership** (`docs/plans/bands.md`): a song is owned by a user (personal, owner-only) or a band (`bands`, `band_members` with role manager/member/fan). Slugs are unique per owner; URLs are `/:owner/:song` (API `/api/songs/:owner/:slug/...`). Usernames and band slugs share one case-insensitive namespace with a reserved list (`server/src/names.ts`). Every song route goes through `songOr404` → `songAccess` (`server/src/bands.ts`); no access answers 404, and site admins get no song access.
+- **Ownership** (`docs/plans/bands.md`): a song is owned by a user (personal, owner-only) or a band (`bands`, `band_members` with role manager/member/fan). Slugs are unique per owner; URLs are `/:owner/:song` (API `/api/songs/:owner/:slug/...`). Usernames and band slugs share one case-insensitive namespace with a reserved list (`server/src/names.ts`). Every song route goes through `songOr404` → `songAccess` (`server/src/bands.ts`); no access answers 404, and site admins get no song access. A band always keeps at least one manager (`changeBandMember` refuses the last demote/remove/leave with 409). Transfer only rewrites owner columns; repos are keyed by song id.
 - A version commit (`server/src/songs.ts` `commitVersion`) contains:
   - `original.<ext>` — the uploaded bytes, untouched (downloads are byte-identical)
   - `song.json` — metadata, `version.json` — provenance (filename, sha256, canonical format version)

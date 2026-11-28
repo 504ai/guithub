@@ -1,7 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
-import { api } from './api.js';
-import { useAuth } from './auth.js';
+import { useMemo } from 'react';
 import { authorColor } from './format.js';
 
 /**
@@ -9,10 +6,9 @@ import { authorColor } from './format.js';
  *
  * Hashing a name to a hue is stable but not distinguishable: with a handful of
  * band members two people land on neighbouring hues often enough that a blame view
- * becomes unreadable. Instead every member is assigned a slot in a fixed palette of
- * well-separated colours, ordered by username so the assignment is the same on every
- * page and every session. Anyone not in the member list (an old commit by someone
- * since removed) falls back to the hash.
+ * becomes unreadable. Instead every author of the song is assigned a slot in a fixed
+ * palette of well-separated colours, ordered by name so the assignment is the same on
+ * every page and every session. Past ten authors the palette repeats.
  */
 const PALETTE = [
   '#4c9aff', // blue
@@ -27,45 +23,23 @@ const PALETTE = [
   '#7ee787' // pale green
 ] as const;
 
-interface AuthorColors {
-  readonly colorFor: (name: string) => string;
-}
-
-const AuthorColorContext = createContext<AuthorColors>({ colorFor: authorColor });
-
-export function AuthorColorProvider({ children }: { children: ReactNode }) {
-  const [names, setNames] = useState<string[]>([]);
-  const isAdmin = useAuth().user?.isAdmin ?? false;
-
-  useEffect(() => {
-    // shortcut: the account list is admin-only now, so everyone else gets hashed colours; use band member lists in phase 2.
-    if (!isAdmin) return;
-    void api
-      .listUsers()
-      .then(result =>
-        setNames(
-          [...result.users]
-            .sort((a, b) => a.username.localeCompare(b.username))
-            .map(user => user.displayName)
-        )
-      )
-      .catch(() => setNames([]));
-  }, [isAdmin]);
-
-  const value = useMemo<AuthorColors>(() => {
+/**
+ * Colours for the people who appear in one song's history, sorted by name so every
+ * page of the song agrees. Built from the song itself, so it needs no account list.
+ */
+export function useAuthorColor(
+  versions: readonly { authorName: string }[]
+): (name: string) => string {
+  // A string key, so the palette only changes when the set of names does.
+  const key = [...new Set(versions.map(version => version.authorName))].sort().join('\n');
+  return useMemo(() => {
     const assigned = new Map<string, string>();
-    names.forEach((name, index) => {
+    key.split('\n').forEach((name, index) => {
       const color = PALETTE[index % PALETTE.length];
-      if (color) assigned.set(name, color);
+      if (name && color) assigned.set(name, color);
     });
-    return { colorFor: name => assigned.get(name) ?? authorColor(name) };
-  }, [names]);
-
-  return <AuthorColorContext.Provider value={value}>{children}</AuthorColorContext.Provider>;
-}
-
-export function useAuthorColor(): (name: string) => string {
-  return useContext(AuthorColorContext).colorFor;
+    return (name: string) => assigned.get(name) ?? authorColor(name);
+  }, [key]);
 }
 
 /** Applies an alpha channel to a palette colour for use as a bar tint. */

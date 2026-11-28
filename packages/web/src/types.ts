@@ -181,4 +181,9 @@ export interface Invite {
   expiresAt: string;
   used: boolean;
   usedAt: string | null;
+  band: string | null;
+  role: BandRole | null;
 }
+
+/** What the viewer may do with a song; the server decides, the UI only hides. */
+export type Access = 'read' | 'write' | 'manage';

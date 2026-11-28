@@ -15,6 +15,7 @@ export function InvitePage() {
   const [checking, setChecking] = useState(true);
   const [invalid, setInvalid] = useState('');
   const [label, setLabel] = useState('');
+  const [band, setBand] = useState<{ name: string; role: string } | null>(null);
   const [form, setForm] = useState({ username: '', displayName: '', email: '', password: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -24,7 +25,9 @@ export function InvitePage() {
     void api
       .checkInvite(token)
       .then(result => {
-        if (!cancelled) setLabel(result.label);
+        if (cancelled) return;
+        setLabel(result.label);
+        if (result.band && result.role) setBand({ name: result.band.name, role: result.role });
       })
       .catch((caught: unknown) => {
         if (!cancelled) {
@@ -84,6 +87,7 @@ export function InvitePage() {
         <h1>Join GuitHub</h1>
         <p className="sub">
           {label ? `You were invited as "${label}". ` : ''}
+          {band ? `You will join ${band.name} as a ${band.role}. ` : ''}
           Pick a username and password — nobody else sees the password, not even the person
           who invited you.
         </p>

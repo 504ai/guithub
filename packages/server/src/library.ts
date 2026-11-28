@@ -118,6 +118,23 @@ export function getSongByPath(db: Db, owner: string, slug: string): OwnedSongRow
 }
 
 /**
+ * Moves a song to another owner. Metadata only: the repo is keyed by song id, so it
+ * stays where it is. The slug gets a suffix if the target already uses it.
+ */
+export function transferSong(db: Db, song: SongRow, owner: SongOwner): OwnedSongRow {
+  const userId = 'userId' in owner ? owner.userId : null;
+  const bandId = 'bandId' in owner ? owner.bandId : null;
+  if (song.owner_user_id !== userId || song.owner_band_id !== bandId) {
+    db.transaction(() => {
+      db.prepare(
+        'UPDATE songs SET owner_user_id = ?, owner_band_id = ?, slug = ? WHERE id = ?'
+      ).run(userId, bandId, uniqueSlug(db, owner, song.slug), song.id);
+    })();
+  }
+  return db.prepare(`${SELECT_OWNED} WHERE s.id = ?`).get(song.id) as OwnedSongRow;
+}
+
+/**
  * Updates the song index after a version lands. The index is a cache over the git
  * repositories: it makes listing fast, and it can be rebuilt from them at any time.
  */

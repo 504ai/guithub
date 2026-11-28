@@ -26,7 +26,7 @@ export function BlamePage() {
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<Mode>('author');
   const [trackPath, setTrackPath] = useState<string | null>(null);
-  const colorFor = useAuthorColor();
+  const colorFor = useAuthorColor(versions);
 
   const commit = searchParams.get('v') ?? '';
 

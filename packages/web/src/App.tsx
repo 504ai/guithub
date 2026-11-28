@@ -1,6 +1,5 @@
 import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth.js';
-import { AuthorColorProvider } from './authors.js';
 import { ThemeProvider, useTheme } from './theme.js';
 import { LoginPage, MembersPage } from './pages/Auth.js';
 import { AccountPage } from './pages/Account.js';
@@ -75,7 +74,6 @@ function Shell() {
   }
 
   return (
-    <AuthorColorProvider>
     <div className="app">
       <nav className="topbar">
         <Link to="/" className="topbar__brand">
@@ -107,6 +105,5 @@ function Shell() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </div>
-    </AuthorColorProvider>
   );
 }

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
+import { useAuth } from '../auth.js';
 import { TabViewer } from '../components/TabViewer.js';
 import { exactTime, formatTuning, initials, relativeTime } from '../format.js';
 import { useAuthorColor } from '../authors.js';
-import type { CanonicalSong, Song, SongMetadata, Version } from '../types.js';
+import type { Access, Band, CanonicalSong, Song, SongMetadata, Version } from '../types.js';
 
 export function SongPage() {
   const { owner = '', song: songName = '' } = useParams();
@@ -12,12 +13,13 @@ export function SongPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [song, setSong] = useState<Song | null>(null);
   const [versions, setVersions] = useState<Version[]>([]);
+  const [access, setAccess] = useState<Access>('read');
   const [canonical, setCanonical] = useState<CanonicalSong | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [trackIndex, setTrackIndex] = useState<number | null>(null);
-  const colorFor = useAuthorColor();
+  const colorFor = useAuthorColor(versions);
 
   const selected = searchParams.get('v') ?? versions[0]?.commit ?? null;
 
@@ -26,6 +28,7 @@ export function SongPage() {
       const result = await api.getSong(slug);
       setSong(result.song);
       setVersions(result.versions);
+      setAccess(result.access);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not load the song.');
     } finally {
@@ -101,19 +104,26 @@ export function SongPage() {
               Download
             </a>
           )}
-          <button className="btn btn--primary" onClick={() => setUploading(true)}>
-            Upload version
-          </button>
+          {access === 'manage' && <TransferControl song={song} />}
+          {access !== 'read' && (
+            <button className="btn btn--primary" onClick={() => setUploading(true)}>
+              Upload version
+            </button>
+          )}
         </div>
       </div>
 
       {versions.length === 0 ? (
         <div className="empty">
           <p>This song has no versions yet.</p>
-          <p>Upload a Guitar Pro file (.gp, .gp3–.gp5, .gpx) or MusicXML to start its history.</p>
-          <button className="btn btn--primary" onClick={() => setUploading(true)}>
-            Upload the first version
-          </button>
+          {access !== 'read' && (
+            <>
+              <p>Upload a Guitar Pro file (.gp, .gp3–.gp5, .gpx) or MusicXML to start its history.</p>
+              <button className="btn btn--primary" onClick={() => setUploading(true)}>
+                Upload the first version
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <div className="layout-sidebar">
@@ -217,6 +227,54 @@ export function SongPage() {
         />
       )}
     </div>
+  );
+}
+
+/** Moves the song to me or to a band where I can add songs. */
+function TransferControl({ song }: { song: Song }) {
+  const navigate = useNavigate();
+  const me = useAuth().user?.username ?? '';
+  const [bands, setBands] = useState<Band[]>([]);
+  const [to, setTo] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    void api
+      .listBands()
+      .then(result => setBands(result.bands.filter(band => band.role !== 'fan')))
+      .catch(() => setBands([]));
+  }, []);
+
+  const targets = [me, ...bands.map(band => band.slug)].filter(name => name !== song.owner.name);
+  if (targets.length === 0) return null;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!to) return;
+    setError('');
+    try {
+      const { song: moved } = await api.transferSong(`${song.owner.name}/${song.slug}`, to);
+      navigate(`/${moved.owner.name}/${moved.slug}`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not transfer the song.');
+    }
+  };
+
+  return (
+    <form onSubmit={submit} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      <select aria-label="Transfer to" value={to} onChange={event => setTo(event.target.value)}>
+        <option value="">Transfer to…</option>
+        {targets.map(name => (
+          <option key={name} value={name}>
+            {name === me ? `${name} (me)` : name}
+          </option>
+        ))}
+      </select>
+      <button type="submit" className="btn" disabled={!to}>
+        Transfer
+      </button>
+      {error && <span className="error-banner">{error}</span>}
+    </form>
   );
 }
 

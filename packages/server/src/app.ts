@@ -4,7 +4,7 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
 import { diffSongs, type CanonicalSong } from '@guithub/core';
-import type { Db, OwnedSongRow } from './db.js';
+import type { BandRole, Db, OwnedSongRow } from './db.js';
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -28,11 +28,15 @@ import {
   listSongsOf,
   recordVersion,
   repoDirFor,
+  transferSong,
   type SongOwner
 } from './library.js';
 import {
+  LastManagerError,
+  addBandMember,
   atLeast,
   bandRole,
+  changeBandMember,
   createBand,
   getBandBySlug,
   listBandMembers,
@@ -47,6 +51,7 @@ import {
   acceptInvite,
   createInvite,
   findUsableInvite,
+  inviteBand,
   listInvites,
   revokeInvite
 } from './invites.js';
@@ -90,6 +95,8 @@ declare module 'fastify' {
 }
 
 const DEFAULT_MAX_UPLOAD = 25 * 1024 * 1024;
+
+const roleSchema = z.enum(['manager', 'member', 'fan']);
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { db, dataDir } = options;
@@ -360,20 +367,43 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Invites
   // -------------------------------------------------------------------------
 
-  /** Issues a single-use invite link. The token is returned here and nowhere else. */
+  /**
+   * Issues a single-use invite link. The token is returned here and nowhere else.
+   * An admin can issue a plain invite or one into any band; a band manager can issue
+   * one into their own band only.
+   */
   app.post('/api/invites', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    if (!user.isAdmin) return reply.code(403).send({ error: 'Only an admin can invite people.' });
 
     const parsed = z
-      .object({ label: z.string().max(100).optional() })
+      .object({
+        label: z.string().max(100).optional(),
+        band: z.string().min(1).max(64).optional(),
+        role: roleSchema.optional()
+      })
       .safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Invalid invite.' });
+    const { band: bandSlug, role } = parsed.data;
+
+    let band: { id: string; slug: string; role: BandRole } | undefined;
+    if (bandSlug !== undefined) {
+      if (!role) return reply.code(400).send({ error: 'Pick a role for the band invite.' });
+      // Admins too: an admin invite into a band they don't manage would bypass "admins can't read bands".
+      const found = bandAs(user, bandSlug, 'manager', reply)?.band;
+      if (!found) {
+        if (!reply.sent) void reply.code(404).send({ error: 'No such band.' });
+        return;
+      }
+      band = { id: found.id, slug: found.slug, role };
+    } else if (!user.isAdmin) {
+      return reply.code(403).send({ error: 'Only an admin can invite people.' });
+    }
 
     const { token, invite } = createInvite(db, {
       createdBy: user.id,
-      label: parsed.data.label ?? ''
+      label: parsed.data.label ?? '',
+      band
     });
     return reply.code(201).send({
       invite,
@@ -405,7 +435,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const { token } = request.params as { token: string };
     try {
       const invite = findUsableInvite(db, token);
-      return { ok: true, label: invite.label };
+      return { ok: true, label: invite.label, band: inviteBand(db, invite), role: invite.role };
     } catch (error) {
       if (error instanceof InviteError) {
         return reply.code(404).send({ error: error.message, problem: error.problem });
@@ -468,6 +498,23 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return song;
   }
 
+  /** Where this user may put songs: themself, or a band where they are more than a fan. */
+  function ownerFor(user: PublicUser, name: string, reply: FastifyReply): SongOwner | null {
+    if (name.toLowerCase() === user.username.toLowerCase()) return { userId: user.id };
+    const band = getBandBySlug(db, name);
+    const role = band ? bandRole(db, band.id, user.id) : null;
+    // A band you are not in answers like one that does not exist.
+    if (!band || !role) {
+      void reply.code(404).send({ error: 'No such band.' });
+      return null;
+    }
+    if (role === 'fan') {
+      void reply.code(403).send({ error: 'Fans cannot add songs.' });
+      return null;
+    }
+    return { bandId: band.id };
+  }
+
   app.get('/api/songs', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
@@ -486,18 +533,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       .safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: 'A song needs a title.' });
 
-    const ownerName = parsed.data.owner ?? user.username;
-    let owner: SongOwner;
-    if (ownerName.toLowerCase() === user.username.toLowerCase()) {
-      owner = { userId: user.id };
-    } else {
-      const band = getBandBySlug(db, ownerName);
-      const role = band ? bandRole(db, band.id, user.id) : null;
-      // A band you are not in answers like one that does not exist.
-      if (!band || !role) return reply.code(404).send({ error: 'No such band.' });
-      if (role === 'fan') return reply.code(403).send({ error: 'Fans cannot add songs.' });
-      owner = { bandId: band.id };
-    }
+    const owner = ownerFor(user, parsed.data.owner ?? user.username, reply);
+    if (!owner) return;
 
     const song = await createSong(db, {
       title: parsed.data.title,
@@ -515,7 +552,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const song = songOr404(user, request, 'read', reply);
     if (!song) return;
     const versions = await listVersions(repoDirFor(dataDir, song.id));
-    return { song: toPublicSong(song), versions };
+    return { song: toPublicSong(song), versions, access: songAccess(db, user, song) };
+  });
+
+  /** Moves a song to me or to one of my bands. The git repo does not move. */
+  app.post('/api/songs/:owner/:slug/transfer', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'manage', reply);
+    if (!song) return;
+    const parsed = z.object({ to: z.string().min(1).max(64) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Where should it go?' });
+    const owner = ownerFor(user, parsed.data.to, reply);
+    if (!owner) return;
+    return { song: toPublicSong(transferSong(db, song, owner)) };
   });
 
   /** Uploads a new version of a song. */
@@ -690,6 +740,123 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!page) return reply.code(404).send({ error: 'No such band.' });
     const { band, role, members } = page;
     return { band: { slug: band.slug, name: band.name, role }, members };
+  });
+
+  /**
+   * The band at `slug` as this user sees it: 404 if they are not in it, 403 if they
+   * are but `needed` is manager and they are not one.
+   */
+  function bandAs(user: PublicUser, slug: string, needed: 'manager' | 'any', reply: FastifyReply) {
+    const band = getBandBySlug(db, slug);
+    const role = band ? bandRole(db, band.id, user.id) : null;
+    if (!band || !role) {
+      void reply.code(404).send({ error: 'No such band.' });
+      return null;
+    }
+    if (needed === 'manager' && role !== 'manager') {
+      void reply.code(403).send({ error: 'Only a manager of this band can do that.' });
+      return null;
+    }
+    return { band, role };
+  }
+
+  function sendLastManager(reply: FastifyReply, error: unknown) {
+    if (error instanceof LastManagerError) return reply.code(409).send({ error: error.message });
+    throw error;
+  }
+
+  app.patch('/api/bands/:slug', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const found = bandAs(user, (request.params as { slug: string }).slug, 'manager', reply);
+    if (!found) return;
+    const parsed = bandSchema.pick({ name: true }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'A band needs a name.' });
+    db.prepare('UPDATE bands SET name = ? WHERE id = ?').run(parsed.data.name, found.band.id);
+    return { band: { slug: found.band.slug, name: parsed.data.name, role: found.role } };
+  });
+
+  /** Adds an existing account by exact username. There is no directory to search. */
+  app.post('/api/bands/:slug/members', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const found = bandAs(user, (request.params as { slug: string }).slug, 'manager', reply);
+    if (!found) return;
+    const parsed = z
+      .object({ username: z.string().min(1).max(64), role: roleSchema })
+      .safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Give a username and a role.' });
+    const target = findUserByUsername(db, parsed.data.username);
+    if (!target) return reply.code(404).send({ error: 'No account with that username.' });
+    if (bandRole(db, found.band.id, target.id)) {
+      return reply.code(409).send({ error: 'They are already in this band.' });
+    }
+    addBandMember(db, {
+      bandId: found.band.id,
+      userId: target.id,
+      role: parsed.data.role,
+      addedBy: user.id
+    });
+    return reply.code(201).send({ members: listBandMembers(db, found.band.id) });
+  });
+
+  app.patch('/api/bands/:slug/members/:username', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const { slug, username } = request.params as { slug: string; username: string };
+    const found = bandAs(user, slug, 'manager', reply);
+    if (!found) return;
+    const parsed = z.object({ role: roleSchema }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Pick a role.' });
+    const target = findUserByUsername(db, username);
+    try {
+      const changed =
+        target &&
+        changeBandMember(db, { bandId: found.band.id, userId: target.id, role: parsed.data.role });
+      if (!changed) return reply.code(404).send({ error: 'They are not in this band.' });
+    } catch (error) {
+      return sendLastManager(reply, error);
+    }
+    return { members: listBandMembers(db, found.band.id) };
+  });
+
+  /** Managers remove anyone; any member can remove themself, which is leaving. */
+  app.delete('/api/bands/:slug/members/:username', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const { slug, username } = request.params as { slug: string; username: string };
+    const target = findUserByUsername(db, username);
+    const found = bandAs(user, slug, target?.id === user.id ? 'any' : 'manager', reply);
+    if (!found) return;
+    try {
+      const changed =
+        target && changeBandMember(db, { bandId: found.band.id, userId: target.id, role: null });
+      if (!changed) return reply.code(404).send({ error: 'They are not in this band.' });
+    } catch (error) {
+      return sendLastManager(reply, error);
+    }
+    return { members: listBandMembers(db, found.band.id) };
+  });
+
+  /** This band's pending invites, for its managers. Plain admin invites never show here. */
+  app.get('/api/bands/:slug/invites', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const found = bandAs(user, (request.params as { slug: string }).slug, 'manager', reply);
+    if (!found) return;
+    return { invites: listInvites(db, found.band.id) };
+  });
+
+  app.delete('/api/bands/:slug/invites/:id', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const { slug, id } = request.params as { slug: string; id: string };
+    const found = bandAs(user, slug, 'manager', reply);
+    if (!found) return;
+    if (!revokeInvite(db, id, found.band.id)) {
+      return reply.code(404).send({ error: 'No such pending invite.' });
+    }
+    return { ok: true };
   });
 
   /** A user or band page: who it is, and the songs on it this viewer can read. */

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { Db } from './db.js';
+import type { BandRole, Db } from './db.js';
+import { addBandMember } from './bands.js';
 import { prepareUser, type PublicUser } from './auth.js';
 
 /**
@@ -23,7 +24,12 @@ export interface InviteRow {
   expires_at: string;
   used_at: string | null;
   used_by: string | null;
+  band_id: string | null;
+  role: BandRole | null;
 }
+
+/** An invite row with its band's slug joined in, when it has one. */
+type ListedInviteRow = InviteRow & { band_slug?: string | null };
 
 export interface PendingInvite {
   readonly id: string;
@@ -33,6 +39,9 @@ export interface PendingInvite {
   readonly expiresAt: string;
   readonly used: boolean;
   readonly usedAt: string | null;
+  /** The band slug and role the invitee joins with, or null for a plain invite. */
+  readonly band: string | null;
+  readonly role: BandRole | null;
 }
 
 export type InviteProblem = 'unknown' | 'used' | 'expired';
@@ -52,7 +61,7 @@ export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export function toPendingInvite(row: InviteRow): PendingInvite {
+export function toPendingInvite(row: ListedInviteRow): PendingInvite {
   return {
     id: row.id,
     label: row.label,
@@ -60,7 +69,9 @@ export function toPendingInvite(row: InviteRow): PendingInvite {
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     used: row.used_at !== null,
-    usedAt: row.used_at
+    usedAt: row.used_at,
+    band: row.band_slug ?? null,
+    role: row.role
   };
 }
 
@@ -70,7 +81,13 @@ export function toPendingInvite(row: InviteRow): PendingInvite {
  */
 export function createInvite(
   db: Db,
-  options: { createdBy: string; label?: string; ttlDays?: number; now?: Date }
+  options: {
+    createdBy: string;
+    label?: string;
+    ttlDays?: number;
+    now?: Date;
+    band?: { id: string; slug: string; role: BandRole } | undefined;
+  }
 ): { token: string; invite: PendingInvite } {
   const now = options.now ?? new Date();
   const ttl = options.ttlDays ?? INVITE_TTL_DAYS;
@@ -84,15 +101,17 @@ export function createInvite(
     created_at: now.toISOString(),
     expires_at: new Date(now.getTime() + ttl * 24 * 60 * 60 * 1000).toISOString(),
     used_at: null,
-    used_by: null
+    used_by: null,
+    band_id: options.band?.id ?? null,
+    role: options.band?.role ?? null
   };
 
   db.prepare(
-    `INSERT INTO invites (id, token_hash, label, created_by, created_at, expires_at, used_at, used_by)
-     VALUES (@id, @token_hash, @label, @created_by, @created_at, @expires_at, @used_at, @used_by)`
+    `INSERT INTO invites (id, token_hash, label, created_by, created_at, expires_at, used_at, used_by, band_id, role)
+     VALUES (@id, @token_hash, @label, @created_by, @created_at, @expires_at, @used_at, @used_by, @band_id, @role)`
   ).run(row);
 
-  return { token, invite: toPendingInvite(row) };
+  return { token, invite: toPendingInvite({ ...row, band_slug: options.band?.slug ?? null }) };
 }
 
 /** Looks an invite up by its plaintext token, refusing used or expired ones. */
@@ -150,20 +169,53 @@ export async function acceptInvite(
     if (claimed.changes !== 1) {
       throw new InviteError('used', 'This invite link has already been used.');
     }
+    // A band invite joins the band in the same transaction. If the band has gone,
+    // the account is still created, just without the membership.
+    if (invite.band_id && invite.role && db.prepare('SELECT 1 FROM bands WHERE id = ?').get(invite.band_id)) {
+      addBandMember(db, {
+        bandId: invite.band_id,
+        userId: user.row.id,
+        role: invite.role,
+        addedBy: invite.created_by
+      });
+    }
   });
   claim();
 
   return user.publicUser;
 }
 
-export function listInvites(db: Db): PendingInvite[] {
+/** Every invite (for admins), or one band's pending invites (for its managers). */
+export function listInvites(db: Db, bandId?: string): PendingInvite[] {
   const rows = db
-    .prepare('SELECT * FROM invites ORDER BY created_at DESC LIMIT 100')
-    .all() as InviteRow[];
+    .prepare(
+      `SELECT i.*, b.slug AS band_slug FROM invites i LEFT JOIN bands b ON b.id = i.band_id
+       ${bandId === undefined ? '' : 'WHERE i.band_id = @bandId AND i.used_at IS NULL'}
+       ORDER BY i.created_at DESC LIMIT 100`
+    )
+    .all(bandId === undefined ? {} : { bandId }) as ListedInviteRow[];
   return rows.map(toPendingInvite);
 }
 
-/** Revokes an unused invite. Used invites stay as a record of who joined how. */
-export function revokeInvite(db: Db, id: string): boolean {
-  return db.prepare('DELETE FROM invites WHERE id = ? AND used_at IS NULL').run(id).changes === 1;
+/**
+ * Revokes an unused invite. Used invites stay as a record of who joined how. With a
+ * band, only that band's invites match, so plain invites are out of a manager's reach.
+ */
+export function revokeInvite(db: Db, id: string, bandId?: string): boolean {
+  const sql =
+    bandId === undefined
+      ? 'DELETE FROM invites WHERE id = ? AND used_at IS NULL'
+      : 'DELETE FROM invites WHERE id = ? AND used_at IS NULL AND band_id = ?';
+  const args = bandId === undefined ? [id] : [id, bandId];
+  return db.prepare(sql).run(...args).changes === 1;
+}
+
+/** The band an invite joins, for the sign-up page. */
+export function inviteBand(db: Db, invite: InviteRow): { slug: string; name: string } | null {
+  if (!invite.band_id) return null;
+  return (
+    (db.prepare('SELECT slug, name FROM bands WHERE id = ?').get(invite.band_id) as
+      | { slug: string; name: string }
+      | undefined) ?? null
+  );
 }

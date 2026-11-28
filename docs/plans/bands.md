@@ -89,7 +89,7 @@ Unaffected:
 - Invite with band and role, and that the membership is created atomically on accept.
 - Transfer: permissions, slug clash at the target, history intact.
 
-## Phasing: each phase is its own PR, and main auto-deploys
+## Phasing: both phases ship in one PR, since phase 1 alone leaves bands with no way to add members, and main auto-deploys
 
 Phase 1 has to carry the URL change. With a clean slate, there is no reason to keep global slugs around for a release in between.
 

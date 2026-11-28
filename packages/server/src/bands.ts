@@ -62,7 +62,6 @@ export function createBand(
   return row;
 }
 
-/** Phase 1 has no HTTP route for this beyond band creation; tests use it directly. */
 export function addBandMember(
   db: Db,
   input: { bandId: string; userId: string; role: BandRole; addedBy: string | null }
@@ -70,6 +69,57 @@ export function addBandMember(
   db.prepare(
     'INSERT INTO band_members (band_id, user_id, role, added_at, added_by) VALUES (?, ?, ?, ?, ?)'
   ).run(input.bandId, input.userId, input.role, new Date().toISOString(), input.addedBy);
+}
+
+export class LastManagerError extends Error {
+  constructor() {
+    super('A band needs at least one manager. Make someone else a manager first.');
+    this.name = 'LastManagerError';
+  }
+}
+
+/**
+ * Changes a member's role, or removes them when `role` is null. Returns false if they
+ * were not a member. Refuses, and rolls back, anything that leaves the band with no
+ * manager: one check after the write covers demoting, removing and leaving.
+ */
+export function changeBandMember(
+  db: Db,
+  input: { bandId: string; userId: string; role: BandRole | null }
+): boolean {
+  return db.transaction(() => {
+    const changed =
+      input.role === null
+        ? db.prepare('DELETE FROM band_members WHERE band_id = ? AND user_id = ?').run(input.bandId, input.userId)
+        : db
+            .prepare('UPDATE band_members SET role = ? WHERE band_id = ? AND user_id = ?')
+            .run(input.role, input.bandId, input.userId);
+    if (changed.changes !== 1) return false;
+    const managers = db
+      .prepare("SELECT COUNT(*) AS n FROM band_members WHERE band_id = ? AND role = 'manager'")
+      .get(input.bandId) as { n: number };
+    if (managers.n === 0) throw new LastManagerError();
+    // An ex-manager's pending links would otherwise still let new people in.
+    if (input.role !== 'manager') {
+      db.prepare('DELETE FROM invites WHERE band_id = ? AND created_by = ? AND used_at IS NULL').run(
+        input.bandId,
+        input.userId
+      );
+    }
+    return true;
+  })();
+}
+
+/** Bands where this user is the only manager, for the `disable-user` warning. */
+export function soleManagerBands(db: Db, userId: string): BandRow[] {
+  return db
+    .prepare(
+      `SELECT b.* FROM bands b JOIN band_members m ON m.band_id = b.id
+       WHERE m.user_id = ? AND m.role = 'manager'
+         AND (SELECT COUNT(*) FROM band_members o WHERE o.band_id = b.id AND o.role = 'manager') = 1
+       ORDER BY b.slug`
+    )
+    .all(userId) as BandRow[];
 }
 
 export interface MyBand {
