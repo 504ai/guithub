@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { Db, UserRow } from './db.js';
 import { hashPassword, toPublicUser, type PublicUser } from './auth.js';
+import { hashToken } from './invites.js';
 
 /**
  * Password resets, for someone who has forgotten theirs.
@@ -57,10 +58,6 @@ export class ResetError extends Error {
     super(message);
     this.name = 'ResetError';
   }
-}
-
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
 }
 
 /**

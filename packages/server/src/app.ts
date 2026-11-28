@@ -240,10 +240,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Password resets
   // -------------------------------------------------------------------------
 
-  function resetUrl(request: FastifyRequest, token: string): string {
-    if (options.publicUrl) return `${options.publicUrl.replace(/\/$/, '')}/reset/${token}`;
+  /** The page an invite or reset link opens, on the public origin when one is set. */
+  function linkUrl(request: FastifyRequest, kind: 'invite' | 'reset', token: string): string {
+    if (options.publicUrl) return `${options.publicUrl.replace(/\/$/, '')}/${kind}/${token}`;
     const host = request.headers.host ?? 'localhost';
-    return `${request.protocol}://${host}/reset/${token}`;
+    return `${request.protocol}://${host}/${kind}/${token}`;
   }
 
   /**
@@ -269,7 +270,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const { token } = createReset(db, { userId: target.id, createdBy: user.id });
     return reply.code(201).send({
-      url: resetUrl(request, token),
+      url: linkUrl(request, 'reset', token),
       expiresInHours: RESET_TTL_HOURS,
       user: toPublicUser(target)
     });
@@ -336,12 +337,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Invites
   // -------------------------------------------------------------------------
 
-  function inviteUrl(request: FastifyRequest, token: string): string {
-    if (options.publicUrl) return `${options.publicUrl.replace(/\/$/, '')}/invite/${token}`;
-    const host = request.headers.host ?? 'localhost';
-    return `${request.protocol}://${host}/invite/${token}`;
-  }
-
   /** Issues a single-use invite link. The token is returned here and nowhere else. */
   app.post('/api/invites', async (request, reply) => {
     const user = requireUser(request, reply);
@@ -359,7 +354,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
     return reply.code(201).send({
       invite,
-      url: inviteUrl(request, token),
+      url: linkUrl(request, 'invite', token),
       expiresInDays: INVITE_TTL_DAYS
     });
   });
