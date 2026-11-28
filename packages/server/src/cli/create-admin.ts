@@ -38,6 +38,10 @@ async function main(): Promise<void> {
     fail('username must be 2-32 characters: letters, numbers, dashes or underscores');
   }
 
+  if (!/[\p{L}\p{N}]/u.test(displayName)) {
+    fail('--name needs at least one letter or number (it becomes the git author name)');
+  }
+
   const dataDir = resolve(process.env['GUITHUB_DATA_DIR'] ?? './data');
   const db = openDatabase(join(dataDir, 'guithub.db'));
 
