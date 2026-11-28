@@ -44,18 +44,16 @@ fi
 echo "  bundled $song_count song(s)"
 
 # --- database --------------------------------------------------------------
-# The online backup API produces a consistent copy while the server is running;
-# copying the file directly could catch a half-written WAL.
+# The online backup API produces a consistent copy while the server is running.
+# Copying the files directly can catch SQLite mid-write and produce a backup that
+# only turns out to be broken on the day it is restored, so there is no fallback.
 DB="$DATA_DIR/guithub.db"
 if [[ -f "$DB" ]]; then
-  if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 "$DB" ".backup '$DEST/guithub.db'"
-  else
-    echo "  sqlite3 not installed; falling back to a WAL checkpoint + copy" >&2
-    cp "$DB" "$DEST/guithub.db"
-    [[ -f "$DB-wal" ]] && cp "$DB-wal" "$DEST/guithub.db-wal"
-    [[ -f "$DB-shm" ]] && cp "$DB-shm" "$DEST/guithub.db-shm"
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "backup.sh: sqlite3 is required for a consistent database copy (apt install sqlite3)" >&2
+    exit 1
   fi
+  sqlite3 "$DB" ".backup '$DEST/guithub.db'"
   echo "  copied database"
 fi
 
