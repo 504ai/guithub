@@ -166,9 +166,3 @@ export function listInvites(db: Db): PendingInvite[] {
 export function revokeInvite(db: Db, id: string): boolean {
   return db.prepare('DELETE FROM invites WHERE id = ? AND used_at IS NULL').run(id).changes === 1;
 }
-
-export function pruneExpiredInvites(db: Db, now = new Date()): number {
-  return db
-    .prepare('DELETE FROM invites WHERE used_at IS NULL AND expires_at <= ?')
-    .run(now.toISOString()).changes;
-}
