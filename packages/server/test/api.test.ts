@@ -813,3 +813,21 @@ describe('input validation', () => {
     expect(response.statusCode).toBe(400);
   });
 });
+
+describe('rate limiting', () => {
+  it('stops password guessing after ten failed sign-ins', async () => {
+    await signUpFirstUser();
+    const statuses: number[] = [];
+    // signUpFirstUser used one attempt from this address already.
+    for (let i = 0; i < 10; i++) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/login',
+        payload: { username: 'alice', password: 'a wrong guess' }
+      });
+      statuses.push(response.statusCode);
+    }
+    expect(statuses.slice(0, 9).every(status => status === 401)).toBe(true);
+    expect(statuses[9]).toBe(429);
+  });
+});
