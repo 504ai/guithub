@@ -813,3 +813,22 @@ describe('input validation', () => {
     expect(response.statusCode).toBe(400);
   });
 });
+
+describe('display names', () => {
+  it('refuses a name git cannot use as an author, which would break every upload', async () => {
+    const admin = await signUpFirstUser();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/users',
+      cookies: { guithub_session: admin },
+      payload: {
+        username: 'dot',
+        displayName: '<>',
+        email: 'dot@band.test',
+        password: 'another good passphrase'
+      }
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().error).toMatch(/letter or number/);
+  });
+});
