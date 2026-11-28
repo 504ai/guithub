@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, isCommitish, isTrackPath, sanitiseFilename } from '../src/app.js';
 import { openDatabase, type Db } from '../src/db.js';
-import { createUser } from '../src/auth.js';
+import { createUser, disableUser, findUserByUsername } from '../src/auth.js';
 import { createInvite } from '../src/invites.js';
 import { createReset } from '../src/resets.js';
 
@@ -811,5 +811,23 @@ describe('input validation', () => {
       cookies: { guithub_session: cookie }
     });
     expect(response.statusCode).toBe(400);
+  });
+});
+
+describe('disabling a member', () => {
+  it('signs them out everywhere and stops them signing back in', async () => {
+    const admin = await signUpFirstUser();
+    const bob = await addMember(admin, 'bob');
+
+    disableUser(db, findUserByUsername(db, 'bob')!.id);
+
+    const me = await app.inject({ method: 'GET', url: '/api/me', cookies: { guithub_session: bob } });
+    expect(me.json().user).toBeNull();
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/login',
+      payload: { username: 'bob', password: 'another good passphrase' }
+    });
+    expect(login.statusCode).toBe(401);
   });
 });

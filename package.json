@@ -12,6 +12,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "start": "node packages/server/dist/main.js",
     "create-admin": "npm run create-admin -w @guithub/server --",
+    "disable-user": "npm run disable-user -w @guithub/server --",
     "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo"
   },
   "engines": {

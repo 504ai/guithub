@@ -9,7 +9,8 @@
     "test": "vitest run",
     "start": "node dist/main.js",
     "dev": "node --watch dist/main.js",
-    "create-admin": "node dist/cli/create-admin.js"
+    "create-admin": "node dist/cli/create-admin.js",
+    "disable-user": "node dist/cli/disable-user.js"
   },
   "dependencies": {
     "@coderline/alphatab": "^1.8.4",

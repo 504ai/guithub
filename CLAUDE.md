@@ -31,6 +31,8 @@ Server tests resolve `@guithub/core` to its TS source via an alias in `packages/
 
 First admin (no HTTP path exists to create one): `npm run create-admin -- --username alice --name "Alice" --email a@example.com` (password from `GUITHUB_ADMIN_PASSWORD`, else generated and printed).
 
+Remove a member's access: `npm run disable-user -- --username bob` (keeps the account and history, drops all sessions; an admin reset link re-enables it).
+
 Debug scripts in `scripts/` import from `packages/core/dist`, so build core first:
 - `node scripts/canon.mjs <file.gp|.atex>` — print the canonical text form
 - `node scripts/difftest.mjs <before> <after>` — print the diff
