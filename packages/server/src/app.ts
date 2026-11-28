@@ -165,8 +165,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   /**
    * Changes your own password. There is deliberately no route for an admin to set
    * somebody else's: blame attributes bars to a person, and that only means something
-   * if nobody else can become them. An admin who needs to remove access revokes the
-   * account rather than taking it over.
+   * if nobody else can become them. An admin who needs to remove access disables the
+   * account with the `disable-user` CLI rather than taking it over.
    */
   app.post('/api/me/password', { config: strictLimit }, async (request, reply) => {
     const user = requireUser(request, reply);
@@ -199,7 +199,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       .min(2)
       .max(32)
       .regex(/^[a-zA-Z0-9_-]+$/, 'Use letters, numbers, dashes or underscores.'),
-    displayName: z.string().min(1).max(64),
+    // The display name becomes the git author name, and git refuses a name made only
+    // of punctuation such as "." or "<>" — every upload by that person would fail.
+    displayName: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/[\p{L}\p{N}]/u, 'Your name needs at least one letter or number.'),
     email: z.string().email().max(200),
     password: z.string().min(8).max(512)
   });
@@ -498,7 +504,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       recordVersion(db, song.id, result, user.id);
       return reply.code(201).send({ commit: result.commit, message });
     } catch (error) {
-      if (error instanceof UploadError) return reply.code(400).send({ error: error.message });
+      if (error instanceof UploadError) {
+        return reply.code(error.statusCode).send({ error: error.message });
+      }
       throw error;
     }
   });
