@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as alphaTab from '@coderline/alphatab';
 import {
   canonicalizeScore,
@@ -126,7 +127,7 @@ export async function commitVersion(input: CommitVersionInput): Promise<CommitVe
   const provenance: VersionProvenance = {
     originalFilename: filename,
     originalBytes: bytes.length,
-    originalSha256: await sha256(bytes),
+    originalSha256: createHash('sha256').update(bytes).digest('hex'),
     uploadedAt: when.toISOString(),
     canonicalFormat: JSON.parse(canonical.songJson).tabvc as number
   };
@@ -183,11 +184,6 @@ function assertIdentical(a: CanonicalSong, b: CanonicalSong): void {
       `Refusing to store this file: reading it twice produced different results (${problems.join(', ')}). This is a bug in GuitHub, not in your file.`
     );
   }
-}
-
-async function sha256(bytes: Buffer): Promise<string> {
-  const { createHash } = await import('node:crypto');
-  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /** Writes blobs and the nested trees they live in, returning the root tree hash. */

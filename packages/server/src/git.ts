@@ -96,10 +96,6 @@ export async function gitText(
   return (await git(repoDir, args, options)).toString('utf8');
 }
 
-export async function gitBuffer(repoDir: string, args: readonly string[]): Promise<Buffer> {
-  return git(repoDir, args);
-}
-
 export async function initBareRepo(repoDir: string): Promise<void> {
   await runGit(['init', '--bare', '--initial-branch=main', repoDir]);
 }
