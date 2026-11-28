@@ -9,6 +9,7 @@ import { openDatabase, type Db } from '../src/db.js';
 import { createUser, disableUser, findUserByUsername } from '../src/auth.js';
 import { createInvite } from '../src/invites.js';
 import { createReset } from '../src/resets.js';
+import { addBandMember, getBandBySlug } from '../src/bands.js';
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'fixtures');
 
@@ -75,15 +76,37 @@ async function addMember(cookie: string, username: string): Promise<string> {
   return login.cookies[0]!.value;
 }
 
-async function createSong(cookie: string, title: string): Promise<string> {
+/** Creates a song and returns its `owner/slug` path. */
+async function createSong(cookie: string, title: string, owner?: string): Promise<string> {
   const response = await app.inject({
     method: 'POST',
     url: '/api/songs',
     cookies: { guithub_session: cookie },
-    payload: { title }
+    payload: { title, owner }
   });
   expect(response.statusCode).toBe(201);
-  return response.json().song.slug as string;
+  const song = response.json().song as { slug: string; owner: { name: string } };
+  return `${song.owner.name}/${song.slug}`;
+}
+
+async function createBand(cookie: string, slug: string, name = slug): Promise<void> {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/bands',
+    cookies: { guithub_session: cookie },
+    payload: { slug, name }
+  });
+  expect(response.statusCode).toBe(201);
+}
+
+/** Phase 1 has no membership API, so tests add roles straight into the table. */
+function joinBand(slug: string, username: string, role: 'manager' | 'member' | 'fan'): void {
+  addBandMember(db, {
+    bandId: getBandBySlug(db, slug)!.id,
+    userId: findUserByUsername(db, username)!.id,
+    role,
+    addedBy: null
+  });
 }
 
 async function uploadVersion(
@@ -175,7 +198,7 @@ describe('setup and authentication', () => {
 
   it('locks every song endpoint behind a session', async () => {
     await signUpFirstUser();
-    for (const url of ['/api/songs', '/api/songs/anything', '/api/users', '/api/invites']) {
+    for (const url of ['/api/songs', '/api/songs/alice/anything', '/api/users', '/api/invites']) {
       const response = await app.inject({ method: 'GET', url });
       expect(response.statusCode, url).toBe(401);
     }
@@ -700,7 +723,9 @@ describe('song lifecycle over HTTP', () => {
   it('carries a song from upload through diff, blame and download', async () => {
     const alice = await signUpFirstUser();
     const bob = await addMember(alice, 'bob');
-    const slug = await createSong(alice, 'Peppy Crane');
+    await createBand(alice, 'cranes');
+    joinBand('cranes', 'bob', 'member');
+    const slug = await createSong(alice, 'Peppy Crane', 'cranes');
 
     const v1 = await uploadVersion(alice, slug, 'song-a.gp', 'First pass at the riff');
     expect(v1.statusCode).toBe(201);
@@ -802,8 +827,265 @@ describe('song lifecycle over HTTP', () => {
 
   it('gives songs with the same title distinct addresses', async () => {
     const cookie = await signUpFirstUser();
-    expect(await createSong(cookie, 'Untitled')).toBe('untitled');
-    expect(await createSong(cookie, 'Untitled')).toBe('untitled-2');
+    expect(await createSong(cookie, 'Untitled')).toBe('alice/untitled');
+    expect(await createSong(cookie, 'Untitled')).toBe('alice/untitled-2');
+  });
+
+  it('keeps slugs per owner, so the same title in two places gets no suffix', async () => {
+    const cookie = await signUpFirstUser();
+    await createBand(cookie, 'first-band');
+    await createBand(cookie, 'second-band');
+    expect(await createSong(cookie, 'Untitled')).toBe('alice/untitled');
+    expect(await createSong(cookie, 'Untitled', 'first-band')).toBe('first-band/untitled');
+    expect(await createSong(cookie, 'Untitled', 'second-band')).toBe('second-band/untitled');
+  });
+});
+
+describe('song access', () => {
+  type Who = 'owner' | 'other' | 'manager' | 'member' | 'fan' | 'outsider' | 'admin';
+
+  /**
+   * alice is a site admin in no band. bob owns a personal song and manages "wolves";
+   * carol is a member, dave a fan, erin in no band at all.
+   */
+  async function setUp() {
+    const alice = await signUpFirstUser();
+    const cookies: Record<Who, string> = {
+      admin: alice,
+      owner: await addMember(alice, 'bob'),
+      member: await addMember(alice, 'carol'),
+      fan: await addMember(alice, 'dave'),
+      other: await addMember(alice, 'erin'),
+      manager: '',
+      outsider: ''
+    };
+    cookies.manager = cookies.owner;
+    cookies.outsider = cookies.other;
+
+    await createBand(cookies.owner, 'wolves', 'The Wolves');
+    joinBand('wolves', 'carol', 'member');
+    joinBand('wolves', 'dave', 'fan');
+
+    const personal = await createSong(cookies.owner, 'Solo');
+    const band = await createSong(cookies.owner, 'Howl', 'wolves');
+    const commits: Record<string, string> = {};
+    for (const path of [personal, band]) {
+      const v = await uploadVersion(cookies.owner, path, 'song-a.gp', 'first');
+      expect(v.statusCode).toBe(201);
+      commits[path] = v.body.commit as string;
+    }
+    return { cookies, personal, band, commits };
+  }
+
+  function routes(path: string, commit: string) {
+    return [
+      { name: 'detail', url: `/api/songs/${path}` },
+      { name: 'version', url: `/api/songs/${path}/versions/${commit}` },
+      { name: 'file', url: `/api/songs/${path}/versions/${commit}/file` },
+      { name: 'diff', url: `/api/songs/${path}/diff?from=${commit}&to=${commit}` },
+      { name: 'blame', url: `/api/songs/${path}/blame/${commit}?path=tracks/01-guitar-1.tab` }
+    ];
+  }
+
+  // Expected [read status, upload status] for each viewer.
+  const personalMatrix: [Who, number, number][] = [
+    ['owner', 200, 201],
+    ['other', 404, 404],
+    // Sharing a band with the owner grants nothing on their personal songs.
+    ['member', 404, 404],
+    ['fan', 404, 404],
+    ['admin', 404, 404]
+  ];
+  const bandMatrix: [Who, number, number][] = [
+    ['manager', 200, 201],
+    ['member', 200, 201],
+    ['fan', 200, 403],
+    ['outsider', 404, 404],
+    ['admin', 404, 404]
+  ];
+
+  it('allows exactly the roles in the plan on every song route', async () => {
+    const { cookies, personal, band, commits } = await setUp();
+    const cases: [string, [Who, number, number][]][] = [
+      [personal, personalMatrix],
+      [band, bandMatrix]
+    ];
+    for (const [path, matrix] of cases) {
+      for (const [who, readStatus, uploadStatus] of matrix) {
+        for (const route of routes(path, commits[path]!)) {
+          const response = await app.inject({
+            method: 'GET',
+            url: route.url,
+            cookies: { guithub_session: cookies[who] }
+          });
+          expect(response.statusCode, `${who} GET ${route.name} ${path}`).toBe(readStatus);
+        }
+        const upload = await uploadVersion(cookies[who], path, 'song-a-note-changed.gp', who);
+        expect(upload.statusCode, `${who} upload ${path}`).toBe(uploadStatus);
+      }
+    }
+  });
+
+  it('answers no access exactly like a song that does not exist', async () => {
+    const { cookies, personal } = await setUp();
+    const hidden = await app.inject({
+      method: 'GET',
+      url: `/api/songs/${personal}`,
+      cookies: { guithub_session: cookies.other }
+    });
+    const missing = await app.inject({
+      method: 'GET',
+      url: '/api/songs/nobody/nothing',
+      cookies: { guithub_session: cookies.other }
+    });
+    expect(hidden.statusCode).toBe(404);
+    expect(hidden.json()).toEqual(missing.json());
+  });
+
+  it('lists only the songs each person can read', async () => {
+    const { cookies } = await setUp();
+    const list = async (who: Who) =>
+      (
+        (
+          await app.inject({ method: 'GET', url: '/api/songs', cookies: { guithub_session: cookies[who] } })
+        ).json().songs as { slug: string; owner: { kind: string; name: string } }[]
+      )
+        .map(song => `${song.owner.kind}:${song.owner.name}/${song.slug}`)
+        .sort();
+
+    expect(await list('owner')).toEqual(['band:wolves/howl', 'user:bob/solo']);
+    expect(await list('member')).toEqual(['band:wolves/howl']);
+    expect(await list('fan')).toEqual(['band:wolves/howl']);
+    expect(await list('outsider')).toEqual([]);
+    expect(await list('admin')).toEqual([]);
+  });
+
+  it('lets members but not fans or outsiders add songs to a band', async () => {
+    const { cookies } = await setUp();
+    expect(await createSong(cookies.member, 'Pack', 'wolves')).toBe('wolves/pack');
+    const post = (who: Who, owner: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/songs',
+        cookies: { guithub_session: cookies[who] },
+        payload: { title: 'Nope', owner }
+      });
+    expect((await post('fan', 'wolves')).statusCode).toBe(403);
+    expect((await post('outsider', 'wolves')).statusCode).toBe(404);
+    // A band that does not exist answers the same as one you are not in.
+    expect((await post('outsider', 'no-such-band')).json()).toEqual(
+      (await post('outsider', 'wolves')).json()
+    );
+    // Nor can you put a song in another user's account.
+    expect((await post('outsider', 'bob')).statusCode).toBe(404);
+  });
+
+  it('shows a band to its members only', async () => {
+    const { cookies } = await setUp();
+    for (const who of ['manager', 'member', 'fan'] as const) {
+      const response = await app.inject({
+        method: 'GET',
+        url: '/api/bands/wolves',
+        cookies: { guithub_session: cookies[who] }
+      });
+      expect(response.statusCode, who).toBe(200);
+      expect(response.json().members).toEqual([
+        { username: 'bob', displayName: 'Bob', role: 'manager' },
+        { username: 'carol', displayName: 'Carol', role: 'member' },
+        { username: 'dave', displayName: 'Dave', role: 'fan' }
+      ]);
+    }
+    for (const who of ['outsider', 'admin'] as const) {
+      for (const url of ['/api/bands/wolves', '/api/owners/wolves']) {
+        const response = await app.inject({ method: 'GET', url, cookies: { guithub_session: cookies[who] } });
+        expect(response.statusCode, `${who} ${url}`).toBe(404);
+      }
+    }
+
+    const mine = await app.inject({ method: 'GET', url: '/api/bands', cookies: { guithub_session: cookies.fan } });
+    expect(mine.json().bands).toEqual([{ slug: 'wolves', name: 'The Wolves', role: 'fan' }]);
+  });
+
+  it('shows a user page with only the songs the viewer can read', async () => {
+    const { cookies } = await setUp();
+    const view = async (who: Who) =>
+      (await app.inject({ method: 'GET', url: '/api/owners/bob', cookies: { guithub_session: cookies[who] } })).json();
+    expect((await view('owner')).songs.map((song: { slug: string }) => song.slug)).toEqual(['solo']);
+    const other = await view('other');
+    expect(other.owner).toEqual({ kind: 'user', name: 'bob', displayName: 'Bob' });
+    expect(other.songs).toEqual([]);
+  });
+});
+
+describe('names', () => {
+  const newUser = (cookie: string, username: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/users',
+      cookies: { guithub_session: cookie },
+      payload: { username, displayName: 'Someone', email: 'x@band.test', password: 'another good passphrase' }
+    });
+  const newBand = (cookie: string, slug: string) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/bands',
+      cookies: { guithub_session: cookie },
+      payload: { slug, name: 'A band' }
+    });
+
+  it('shares one case-insensitive namespace between users and bands', async () => {
+    const alice = await signUpFirstUser();
+    expect((await newBand(alice, 'Alice')).statusCode).toBe(409);
+    expect((await newBand(alice, 'wolves')).statusCode).toBe(201);
+    expect((await newBand(alice, 'WOLVES')).statusCode).toBe(409);
+    expect((await newUser(alice, 'Wolves')).statusCode).toBe(409);
+  });
+
+  it('refuses reserved names for users and bands, whatever the case', async () => {
+    const alice = await signUpFirstUser();
+    for (const name of ['api', 'Songs', 'bands', 'NEW', 'members', 'admin']) {
+      expect((await newBand(alice, name)).statusCode, `band ${name}`).toBe(400);
+      expect((await newUser(alice, name)).statusCode, `user ${name}`).toBe(400);
+    }
+    // The direct path the CLI uses is guarded too.
+    await expect(
+      createUser(db, { username: 'Settings', displayName: 'S', email: 's@band.test', password: 'long enough pass' })
+    ).rejects.toThrow(/reserved/);
+  });
+
+  it('refuses an invite that would take a band name', async () => {
+    const alice = await signUpFirstUser();
+    await newBand(alice, 'wolves');
+    const issued = await app.inject({
+      method: 'POST',
+      url: '/api/invites',
+      cookies: { guithub_session: alice },
+      payload: {}
+    });
+    const url = issued.json().url as string;
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/invites/accept',
+      payload: {
+        token: url.slice(url.lastIndexOf('/') + 1),
+        username: 'Wolves',
+        displayName: 'W',
+        email: 'w@band.test',
+        password: 'a perfectly fine passphrase'
+      }
+    });
+    expect(response.statusCode).toBe(409);
+    // The invite was not consumed by the failed attempt.
+    expect((await app.inject({ method: 'GET', url: `/api/invites/${url.slice(url.lastIndexOf('/') + 1)}` })).statusCode).toBe(200);
+  });
+});
+
+describe('account list', () => {
+  it('is admin only', async () => {
+    const alice = await signUpFirstUser();
+    const bob = await addMember(alice, 'bob');
+    expect((await app.inject({ method: 'GET', url: '/api/users', cookies: { guithub_session: bob } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/users', cookies: { guithub_session: alice } })).statusCode).toBe(200);
   });
 });
 

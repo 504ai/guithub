@@ -6,9 +6,35 @@ export interface User {
   isAdmin: boolean;
 }
 
+export type BandRole = 'manager' | 'member' | 'fan';
+
+export interface Owner {
+  kind: 'user' | 'band';
+  name: string;
+}
+
+export interface Band {
+  slug: string;
+  name: string;
+  role: BandRole;
+}
+
+export interface BandMember {
+  username: string;
+  displayName: string;
+  role: BandRole;
+}
+
+export interface OwnerPage {
+  owner: Owner & { displayName: string; role?: BandRole };
+  members?: BandMember[];
+  songs: Song[];
+}
+
 export interface Song {
   id: string;
   slug: string;
+  owner: Owner;
   title: string;
   artist: string;
   createdAt: string;

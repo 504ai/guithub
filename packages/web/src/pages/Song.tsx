@@ -7,7 +7,8 @@ import { useAuthorColor } from '../authors.js';
 import type { CanonicalSong, Song, SongMetadata, Version } from '../types.js';
 
 export function SongPage() {
-  const { slug = '' } = useParams();
+  const { owner = '', song: songName = '' } = useParams();
+  const slug = `${owner}/${songName}`;
   const [searchParams, setSearchParams] = useSearchParams();
   const [song, setSong] = useState<Song | null>(null);
   const [versions, setVersions] = useState<Version[]>([]);
@@ -75,7 +76,7 @@ export function SongPage() {
       <div className="page-header">
         <div>
           <div className="breadcrumb">
-            <Link to="/">Songs</Link> / {song.title}
+            <Link to="/">Songs</Link> / <Link to={`/${owner}`}>{owner}</Link> / {song.title}
           </div>
           <h1>{song.title}</h1>
           <p>
@@ -86,12 +87,12 @@ export function SongPage() {
         </div>
         <div className="page-header__actions">
           {previous && selected && (
-            <Link className="btn" to={`/songs/${slug}/compare?from=${previous.commit}&to=${selected}`}>
+            <Link className="btn" to={`/${slug}/compare?from=${previous.commit}&to=${selected}`}>
               Compare with previous
             </Link>
           )}
           {selected && (
-            <Link className="btn" to={`/songs/${slug}/blame?v=${selected}`}>
+            <Link className="btn" to={`/${slug}/blame?v=${selected}`}>
               Blame
             </Link>
           )}

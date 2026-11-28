@@ -44,7 +44,8 @@ Server env vars (see `packages/server/src/start.ts`): `GUITHUB_DATA_DIR` (defaul
 
 **Core idea: git is the storage engine, operating on a canonical text projection of the score.**
 
-- Each song is a bare git repo at `<dataDir>/songs/<id>.git` (`server/src/library.ts`). SQLite (`<dataDir>/guithub.db`, better-sqlite3) holds users, sessions, songs, invites, password resets — not music.
+- Each song is a bare git repo at `<dataDir>/songs/<id>.git` (`server/src/library.ts`). SQLite (`<dataDir>/guithub.db`, better-sqlite3) holds users, sessions, bands, songs, invites, password resets — not music.
+- **Ownership** (`docs/plans/bands.md`): a song is owned by a user (personal, owner-only) or a band (`bands`, `band_members` with role manager/member/fan). Slugs are unique per owner; URLs are `/:owner/:song` (API `/api/songs/:owner/:slug/...`). Usernames and band slugs share one case-insensitive namespace with a reserved list (`server/src/names.ts`). Every song route goes through `songOr404` → `songAccess` (`server/src/bands.ts`); no access answers 404, and site admins get no song access.
 - A version commit (`server/src/songs.ts` `commitVersion`) contains:
   - `original.<ext>` — the uploaded bytes, untouched (downloads are byte-identical)
   - `song.json` — metadata, `version.json` — provenance (filename, sha256, canonical format version)

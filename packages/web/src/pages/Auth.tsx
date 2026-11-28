@@ -167,8 +167,8 @@ export function MembersPage() {
     <div className="container">
       <div className="page-header">
         <div>
-          <h1>Band members</h1>
-          <p>Everyone who can upload and see the songs.</p>
+          <h1>Accounts</h1>
+          <p>Everyone with an account on this site. Admins only.</p>
         </div>
       </div>
 

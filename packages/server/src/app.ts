@@ -4,7 +4,7 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
 import { diffSongs, type CanonicalSong } from '@guithub/core';
-import type { Db, SongRow } from './db.js';
+import type { Db, OwnedSongRow } from './db.js';
 import {
   SESSION_COOKIE,
   SESSION_DAYS,
@@ -14,6 +14,7 @@ import {
   deleteSession,
   findSessionUser,
   findUserById,
+  findUserByUsername,
   listUsers,
   toPublicUser,
   updatePassword,
@@ -22,11 +23,24 @@ import {
 } from './auth.js';
 import {
   createSong,
-  getSongBySlug,
-  listSongs,
+  getSongByPath,
+  listReadableSongs,
+  listSongsOf,
   recordVersion,
-  repoDirFor
+  repoDirFor,
+  type SongOwner
 } from './library.js';
+import {
+  atLeast,
+  bandRole,
+  createBand,
+  getBandBySlug,
+  listBandMembers,
+  listMyBands,
+  songAccess,
+  type Access
+} from './bands.js';
+import { NAME_PATTERN, NameError, isReservedName } from './names.js';
 import {
   INVITE_TTL_DAYS,
   InviteError,
@@ -196,9 +210,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const newUserSchema = z.object({
     username: z
       .string()
-      .min(2)
-      .max(32)
-      .regex(/^[a-zA-Z0-9_-]+$/, 'Use letters, numbers, dashes or underscores.'),
+      .regex(NAME_PATTERN, 'Use 2-32 letters, numbers, dashes or underscores.')
+      .refine(name => !isReservedName(name), 'That name is reserved.'),
     // The display name becomes the git author name, and git refuses a name made only
     // of punctuation such as "." or "<>" — every upload by that person would fail.
     displayName: z
@@ -230,6 +243,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const created = await createUser(db, { ...parsed.data, isAdmin: false });
       return reply.code(201).send({ user: created });
     } catch (error) {
+      if (error instanceof NameError) return sendNameError(reply, error);
       if (String(error).includes('UNIQUE')) {
         return reply.code(409).send({ error: 'That username is already taken.' });
       }
@@ -237,8 +251,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   });
 
+  /** Admin only: the full account list would otherwise leak across bands. */
   app.get('/api/users', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
+    const user = requireUser(request, reply);
+    if (!user) return;
+    if (!user.isAdmin) return reply.code(403).send({ error: 'Only an admin can list accounts.' });
     return { users: listUsers(db) };
   });
 
@@ -415,6 +432,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       if (error instanceof InviteError) {
         return reply.code(400).send({ error: error.message, problem: error.problem });
       }
+      if (error instanceof NameError) return sendNameError(reply, error);
       if (String(error).includes('UNIQUE')) {
         return reply.code(409).send({ error: 'That username is already taken.' });
       }
@@ -426,52 +444,85 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Songs
   // -------------------------------------------------------------------------
 
-  function songOr404(slug: string, reply: FastifyReply): SongRow | null {
-    const song = getSongBySlug(db, slug);
-    if (!song) {
+  /**
+   * Resolves `/:owner/:slug` and checks the viewer's access. No access answers exactly
+   * like a song that does not exist, so a private song's existence never leaks.
+   */
+  function songOr404(
+    user: PublicUser,
+    request: FastifyRequest,
+    needed: Access,
+    reply: FastifyReply
+  ): OwnedSongRow | null {
+    const { owner, slug } = request.params as { owner: string; slug: string };
+    const song = getSongByPath(db, owner, slug);
+    const access = song ? songAccess(db, user, song) : 'none';
+    if (!song || access === 'none') {
       void reply.code(404).send({ error: 'No such song.' });
+      return null;
+    }
+    if (!atLeast(access, needed)) {
+      void reply.code(403).send({ error: 'You can view this song but not change it.' });
       return null;
     }
     return song;
   }
 
   app.get('/api/songs', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
-    return { songs: listSongs(db).map(toPublicSong) };
+    const user = requireUser(request, reply);
+    if (!user) return;
+    return { songs: listReadableSongs(db, user.id).map(toPublicSong) };
   });
 
   app.post('/api/songs', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
     const parsed = z
-      .object({ title: z.string().min(1).max(200), artist: z.string().max(200).optional() })
+      .object({
+        title: z.string().min(1).max(200),
+        artist: z.string().max(200).optional(),
+        owner: z.string().min(1).max(64).optional()
+      })
       .safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: 'A song needs a title.' });
+
+    const ownerName = parsed.data.owner ?? user.username;
+    let owner: SongOwner;
+    if (ownerName.toLowerCase() === user.username.toLowerCase()) {
+      owner = { userId: user.id };
+    } else {
+      const band = getBandBySlug(db, ownerName);
+      const role = band ? bandRole(db, band.id, user.id) : null;
+      // A band you are not in answers like one that does not exist.
+      if (!band || !role) return reply.code(404).send({ error: 'No such band.' });
+      if (role === 'fan') return reply.code(403).send({ error: 'Fans cannot add songs.' });
+      owner = { bandId: band.id };
+    }
 
     const song = await createSong(db, {
       title: parsed.data.title,
       artist: parsed.data.artist ?? '',
       userId: user.id,
+      owner,
       dataDir
     });
     return reply.code(201).send({ song: toPublicSong(song) });
   });
 
-  app.get('/api/songs/:slug', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
-    const { slug } = request.params as { slug: string };
-    const song = songOr404(slug, reply);
+  app.get('/api/songs/:owner/:slug', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'read', reply);
     if (!song) return;
     const versions = await listVersions(repoDirFor(dataDir, song.id));
     return { song: toPublicSong(song), versions };
   });
 
   /** Uploads a new version of a song. */
-  app.post('/api/songs/:slug/versions', async (request, reply) => {
+  app.post('/api/songs/:owner/:slug/versions', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
-    const { slug } = request.params as { slug: string };
-    const song = songOr404(slug, reply);
+    const song = songOr404(user, request, 'write', reply);
     if (!song) return;
 
     const file = await request.file();
@@ -512,11 +563,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   /** The canonical form of one version, for rendering and for the diff view. */
-  app.get('/api/songs/:slug/versions/:commit', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
-    const { slug, commit } = request.params as { slug: string; commit: string };
-    const song = songOr404(slug, reply);
+  app.get('/api/songs/:owner/:slug/versions/:commit', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'read', reply);
     if (!song) return;
+    const { commit } = request.params as { commit: string };
     if (!isCommitish(commit)) return reply.code(400).send({ error: 'Bad version id.' });
 
     const repoDir = repoDirFor(dataDir, song.id);
@@ -527,11 +579,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   /** The exact bytes that were uploaded for this version. */
-  app.get('/api/songs/:slug/versions/:commit/file', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
-    const { slug, commit } = request.params as { slug: string; commit: string };
-    const song = songOr404(slug, reply);
+  app.get('/api/songs/:owner/:slug/versions/:commit/file', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'read', reply);
     if (!song) return;
+    const { commit } = request.params as { commit: string };
     if (!isCommitish(commit)) return reply.code(400).send({ error: 'Bad version id.' });
 
     const original = await readOriginalAt(repoDirFor(dataDir, song.id), commit);
@@ -547,9 +600,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   /** Compares two versions. */
-  app.get('/api/songs/:slug/diff', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
-    const { slug } = request.params as { slug: string };
+  app.get('/api/songs/:owner/:slug/diff', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'read', reply);
+    if (!song) return;
     const query = z
       .object({ from: z.string(), to: z.string() })
       .safeParse(request.query);
@@ -558,8 +613,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(400).send({ error: 'Bad version id.' });
     }
 
-    const song = songOr404(slug, reply);
-    if (!song) return;
     const repoDir = repoDirFor(dataDir, song.id);
     const before = await readCanonicalAt(repoDir, query.data.from);
     const after = await readCanonicalAt(repoDir, query.data.to);
@@ -569,21 +622,101 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   /** Per-bar authorship for one track. */
-  app.get('/api/songs/:slug/blame/:commit', async (request, reply) => {
-    if (!requireUser(request, reply)) return;
-    const { slug, commit } = request.params as { slug: string; commit: string };
+  app.get('/api/songs/:owner/:slug/blame/:commit', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const song = songOr404(user, request, 'read', reply);
+    if (!song) return;
+    const { commit } = request.params as { commit: string };
     const query = z.object({ path: z.string().min(1).max(300) }).safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: 'Which track?' });
     if (!isCommitish(commit)) return reply.code(400).send({ error: 'Bad version id.' });
     if (!isTrackPath(query.data.path)) return reply.code(400).send({ error: 'Bad track path.' });
 
-    const song = songOr404(slug, reply);
-    if (!song) return;
     const repoDir = repoDirFor(dataDir, song.id);
     if ((await readTextAt(repoDir, commit, query.data.path)) === null) {
       return reply.code(404).send({ error: 'No such track in that version.' });
     }
     return { blame: await blameTrack(repoDir, commit, query.data.path) };
+  });
+
+  // -------------------------------------------------------------------------
+  // Bands and owners
+  // -------------------------------------------------------------------------
+
+  const bandSchema = z.object({
+    slug: z
+      .string()
+      .regex(NAME_PATTERN, 'Use 2-32 letters, numbers, dashes or underscores.')
+      .refine(name => !isReservedName(name), 'That name is reserved.'),
+    name: z.string().trim().min(1).max(100)
+  });
+
+  /** Any signed-in user can start a band, and becomes its first manager. */
+  app.post('/api/bands', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const parsed = bandSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.issues[0]?.message ?? 'Invalid band.' });
+    }
+    try {
+      const band = createBand(db, { ...parsed.data, userId: user.id });
+      return reply.code(201).send({ band: { slug: band.slug, name: band.name, role: 'manager' } });
+    } catch (error) {
+      if (error instanceof NameError) return sendNameError(reply, error);
+      throw error;
+    }
+  });
+
+  app.get('/api/bands', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    return { bands: listMyBands(db, user.id) };
+  });
+
+  /** Visible to every role in the band; to anyone else it does not exist. */
+  function bandPage(user: PublicUser, slug: string) {
+    const band = getBandBySlug(db, slug);
+    const role = band ? bandRole(db, band.id, user.id) : null;
+    if (!band || !role) return null;
+    return { band, role, members: listBandMembers(db, band.id) };
+  }
+
+  app.get('/api/bands/:slug', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const page = bandPage(user, (request.params as { slug: string }).slug);
+    if (!page) return reply.code(404).send({ error: 'No such band.' });
+    const { band, role, members } = page;
+    return { band: { slug: band.slug, name: band.name, role }, members };
+  });
+
+  /** A user or band page: who it is, and the songs on it this viewer can read. */
+  app.get('/api/owners/:name', async (request, reply) => {
+    const user = requireUser(request, reply);
+    if (!user) return;
+    const { name } = request.params as { name: string };
+
+    const person = findUserByUsername(db, name);
+    if (person) {
+      const songs = listSongsOf(db, { userId: person.id }).filter(
+        song => songAccess(db, user, song) !== 'none'
+      );
+      return {
+        owner: { kind: 'user', name: person.username, displayName: person.display_name },
+        songs: songs.map(toPublicSong)
+      };
+    }
+
+    const page = bandPage(user, name);
+    if (!page) return reply.code(404).send({ error: 'Nothing here.' });
+    const { band, role, members } = page;
+    return {
+      owner: { kind: 'band', name: band.slug, displayName: band.name, role },
+      members,
+      songs: listSongsOf(db, { bandId: band.id }).map(toPublicSong)
+    };
   });
 
   app.get('/api/formats', async () => ({ accepted: ACCEPTED_EXTENSIONS }));
@@ -598,10 +731,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function toPublicSong(row: SongRow) {
+function sendNameError(reply: FastifyReply, error: NameError) {
+  return reply.code(error.problem === 'reserved' ? 400 : 409).send({ error: error.message });
+}
+
+function toPublicSong(row: OwnedSongRow) {
   return {
     id: row.id,
     slug: row.slug,
+    owner: { kind: row.owner_user_id !== null ? 'user' : 'band', name: row.owner_name },
     title: row.title,
     artist: row.artist,
     createdAt: row.created_at,

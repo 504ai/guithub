@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from './api.js';
+import { useAuth } from './auth.js';
 import { authorColor } from './format.js';
 
 /**
@@ -34,8 +35,11 @@ const AuthorColorContext = createContext<AuthorColors>({ colorFor: authorColor }
 
 export function AuthorColorProvider({ children }: { children: ReactNode }) {
   const [names, setNames] = useState<string[]>([]);
+  const isAdmin = useAuth().user?.isAdmin ?? false;
 
   useEffect(() => {
+    // shortcut: the account list is admin-only now, so everyone else gets hashed colours; use band member lists in phase 2.
+    if (!isAdmin) return;
     void api
       .listUsers()
       .then(result =>
@@ -46,7 +50,7 @@ export function AuthorColorProvider({ children }: { children: ReactNode }) {
         )
       )
       .catch(() => setNames([]));
-  }, []);
+  }, [isAdmin]);
 
   const value = useMemo<AuthorColors>(() => {
     const assigned = new Map<string, string>();

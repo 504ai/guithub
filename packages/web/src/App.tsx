@@ -8,6 +8,7 @@ import { SongsPage } from './pages/Songs.js';
 import { SongPage } from './pages/Song.js';
 import { ComparePage } from './pages/Compare.js';
 import { BlamePage } from './pages/Blame.js';
+import { NewBandPage, OwnerPage } from './pages/Owner.js';
 import { InvitePage } from './pages/Invite.js';
 import { ResetPage } from './pages/Reset.js';
 
@@ -81,7 +82,7 @@ function Shell() {
           GuitHub
         </Link>
         <Link to="/">Songs</Link>
-        <Link to="/members">Members</Link>
+        {user.isAdmin && <Link to="/members">Members</Link>}
         <span className="topbar__spacer" />
         <Link to="/account" className="topbar__user" title="Your account">
           {user.displayName}
@@ -93,13 +94,16 @@ function Shell() {
       </nav>
       <Routes>
         <Route path="/" element={<SongsPage />} />
-        <Route path="/members" element={<MembersPage />} />
+        <Route path="/members" element={user.isAdmin ? <MembersPage /> : <Navigate to="/" replace />} />
         <Route path="/account" element={<AccountPage />} />
         <Route path="/invite/:token" element={<Navigate to="/" replace />} />
         <Route path="/reset/:token" element={<ResetPage />} />
-        <Route path="/songs/:slug" element={<SongPage />} />
-        <Route path="/songs/:slug/compare" element={<ComparePage />} />
-        <Route path="/songs/:slug/blame" element={<BlamePage />} />
+        <Route path="/bands/new" element={<NewBandPage />} />
+        {/* Static routes above outrank these; reserved names keep owners off them. */}
+        <Route path="/:owner" element={<OwnerPage />} />
+        <Route path="/:owner/:song" element={<SongPage />} />
+        <Route path="/:owner/:song/compare" element={<ComparePage />} />
+        <Route path="/:owner/:song/blame" element={<BlamePage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </div>

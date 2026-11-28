@@ -1,5 +1,7 @@
 import type {
+  Band,
   BlameLine,
+  OwnerPage,
   CanonicalSong,
   Invite,
   PasswordReset,
@@ -33,6 +35,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(message, response.status);
   }
   return (await response.json()) as T;
+}
+
+/** `owner/slug` → URL path, encoding each segment on its own. */
+function songPath(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
 }
 
 function json(body: unknown): RequestInit {
@@ -104,35 +111,42 @@ export const api = {
 
   listSongs: () => request<{ songs: Song[] }>('/api/songs'),
 
-  createSong: (title: string, artist?: string) =>
-    request<{ song: Song }>('/api/songs', json({ title, artist })),
+  createSong: (title: string, artist?: string, owner?: string) =>
+    request<{ song: Song }>('/api/songs', json({ title, artist, owner })),
+
+  listBands: () => request<{ bands: Band[] }>('/api/bands'),
+
+  createBand: (slug: string, name: string) =>
+    request<{ band: Band }>('/api/bands', json({ slug, name })),
+
+  getOwner: (name: string) => request<OwnerPage>(`/api/owners/${encodeURIComponent(name)}`),
 
   getSong: (slug: string) =>
-    request<{ song: Song; versions: Version[] }>(`/api/songs/${encodeURIComponent(slug)}`),
+    request<{ song: Song; versions: Version[] }>(`/api/songs/${songPath(slug)}`),
 
   getVersion: (slug: string, commit: string) =>
     request<{ canonical: CanonicalSong; provenance: Provenance | null }>(
-      `/api/songs/${encodeURIComponent(slug)}/versions/${commit}`
+      `/api/songs/${songPath(slug)}/versions/${commit}`
     ),
 
   getDiff: (slug: string, from: string, to: string) =>
     request<{ diff: SongDiff }>(
-      `/api/songs/${encodeURIComponent(slug)}/diff?from=${from}&to=${to}`
+      `/api/songs/${songPath(slug)}/diff?from=${from}&to=${to}`
     ),
 
   getBlame: (slug: string, commit: string, path: string) =>
     request<{ blame: BlameLine[] }>(
-      `/api/songs/${encodeURIComponent(slug)}/blame/${commit}?path=${encodeURIComponent(path)}`
+      `/api/songs/${songPath(slug)}/blame/${commit}?path=${encodeURIComponent(path)}`
     ),
 
   fileUrl: (slug: string, commit: string) =>
-    `/api/songs/${encodeURIComponent(slug)}/versions/${commit}/file`,
+    `/api/songs/${songPath(slug)}/versions/${commit}/file`,
 
   async uploadVersion(slug: string, file: File, message: string): Promise<{ commit: string }> {
     const form = new FormData();
     form.append('message', message);
     form.append('file', file);
-    const response = await fetch(`/api/songs/${encodeURIComponent(slug)}/versions`, {
+    const response = await fetch(`/api/songs/${songPath(slug)}/versions`, {
       method: 'POST',
       credentials: 'same-origin',
       body: form

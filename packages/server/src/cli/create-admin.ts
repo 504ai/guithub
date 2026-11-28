@@ -14,7 +14,8 @@
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { openDatabase } from '../db.js';
-import { countUsers, createUser, findUserByUsername } from '../auth.js';
+import { countUsers, createUser } from '../auth.js';
+import { NAME_PATTERN, NameError, assertNameFree, isReservedName } from '../names.js';
 
 function flag(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
@@ -34,9 +35,10 @@ async function main(): Promise<void> {
   if (!username || !displayName || !email) {
     fail('usage: create-admin --username <name> --name "<display name>" --email <address>');
   }
-  if (!/^[a-zA-Z0-9_-]{2,32}$/.test(username)) {
+  if (!NAME_PATTERN.test(username)) {
     fail('username must be 2-32 characters: letters, numbers, dashes or underscores');
   }
+  if (isReservedName(username)) fail(`"${username}" is reserved; choose another username`);
 
   if (!/[\p{L}\p{N}]/u.test(displayName)) {
     fail('--name needs at least one letter or number (it becomes the git author name)');
@@ -46,7 +48,12 @@ async function main(): Promise<void> {
   const db = openDatabase(join(dataDir, 'guithub.db'));
 
   try {
-    if (findUserByUsername(db, username)) fail(`a user named "${username}" already exists`);
+    try {
+      assertNameFree(db, username);
+    } catch (error) {
+      if (error instanceof NameError) fail(`a user or band named "${username}" already exists`);
+      throw error;
+    }
 
     const generated = process.env['GUITHUB_ADMIN_PASSWORD'] === undefined;
     const password = process.env['GUITHUB_ADMIN_PASSWORD'] ?? randomBytes(12).toString('base64url');
