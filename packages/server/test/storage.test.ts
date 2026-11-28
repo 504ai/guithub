@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,11 +114,27 @@ describe('commitVersion', () => {
     ]);
     const fulfilled = results.filter(r => r.status === 'fulfilled');
     expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+    // The loser is told plainly that it was not saved, rather than a bare git error.
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toBeInstanceOf(UploadError);
+        expect((result.reason as UploadError).statusCode).toBe(409);
+      }
+    }
 
     const versions = await listVersions(repoDir);
     expect(versions[versions.length - 1]?.commit).toBe(first.commit);
     // Whatever landed, history is a clean chain with no lost or duplicated version.
     expect(versions.length).toBe(1 + fulfilled.length);
+  });
+
+  it('reports a stuck ref lock as a fault, not as a race to retry', async () => {
+    const first = await upload('song-a.gp', ALICE, 'v1', new Date('2026-01-05T10:00:00Z'));
+    // A crash mid-write can leave this behind; git then refuses every ref update.
+    await writeFile(join(repoDir, 'refs', 'heads', 'main.lock'), `${first.commit}\n`);
+    const bytes = await readFile(join(FIXTURES, 'song-a-note-changed.gp'));
+    const attempt = commitVersion({ repoDir, bytes, filename: 'a.gp', message: 'A', author: ALICE });
+    await expect(attempt).rejects.not.toBeInstanceOf(UploadError);
   });
 });
 
