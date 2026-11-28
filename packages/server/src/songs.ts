@@ -160,7 +160,10 @@ export async function commitVersion(input: CommitVersionInput): Promise<CommitVe
   // rather than silently discarding someone's version.
   try {
     await updateRef(repoDir, MAIN_REF, commit, parent);
-  } catch {
+  } catch (error) {
+    // Only a moved tip means someone else won the race. Anything else (a stale
+    // lock file, a full disk) is a real fault and must surface as one.
+    if ((await resolveRef(repoDir, MAIN_REF)) === parent) throw error;
     throw new UploadError(
       'Someone else uploaded a version of this song at the same moment, so yours was not saved. Upload it again.',
       409
