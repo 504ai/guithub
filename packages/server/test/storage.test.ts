@@ -114,6 +114,13 @@ describe('commitVersion', () => {
     ]);
     const fulfilled = results.filter(r => r.status === 'fulfilled');
     expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+    // The loser is told plainly that it was not saved, rather than a bare git error.
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toBeInstanceOf(UploadError);
+        expect((result.reason as UploadError).statusCode).toBe(409);
+      }
+    }
 
     const versions = await listVersions(repoDir);
     expect(versions[versions.length - 1]?.commit).toBe(first.commit);

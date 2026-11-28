@@ -498,7 +498,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       recordVersion(db, song.id, result, user.id);
       return reply.code(201).send({ commit: result.commit, message });
     } catch (error) {
-      if (error instanceof UploadError) return reply.code(400).send({ error: error.message });
+      if (error instanceof UploadError) {
+        return reply.code(error.statusCode).send({ error: error.message });
+      }
       throw error;
     }
   });

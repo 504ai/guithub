@@ -42,7 +42,10 @@ export const ACCEPTED_EXTENSIONS = [
 alphaTab.Logger.logLevel = alphaTab.LogLevel.None;
 
 export class UploadError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly statusCode: 400 | 409 = 400
+  ) {
     super(message);
     this.name = 'UploadError';
   }
@@ -155,7 +158,14 @@ export async function commitVersion(input: CommitVersionInput): Promise<CommitVe
 
   // Compare-and-swap against the tip we read: a concurrent upload fails loudly
   // rather than silently discarding someone's version.
-  await updateRef(repoDir, MAIN_REF, commit, parent);
+  try {
+    await updateRef(repoDir, MAIN_REF, commit, parent);
+  } catch {
+    throw new UploadError(
+      'Someone else uploaded a version of this song at the same moment, so yours was not saved. Upload it again.',
+      409
+    );
+  }
 
   return {
     commit,
