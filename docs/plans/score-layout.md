@@ -1,6 +1,6 @@
 # Pinned controls and a centred score
 
-Status: in progress. Phase 1 done.
+Status: in progress. Phases 1 and 2 done.
 
 ## Goal
 
@@ -55,12 +55,20 @@ Checked in headless Chrome at 1440, 1150 and 800px, dark and light, on a 125-bar
 song and a 19-bar 4-track song: the bar pins and condenses, the rails stay put, the score
 is centred, and the page no longer moves on load.
 
-### 2. Editor
+### 2. Editor: done
 
-The pinned bar holds the breadcrumb, player, Discard and Save, with one toolbar row
-(notes, rhythm and techniques) and a `?` button. The right panel holds the Bar and Track
-fields and the track list. The help paragraph becomes a shortcuts dialog. The edit logic
-is untouched.
+- **Pinned bar:** player, commit message, Save and Discard/Close, plus one toolbar row: notes, rhythm and bars, then techniques, then `?`. The two groups keep their own `role="toolbar"`, but they flow as one row, so at 1280px and up it fits on one line (a 93px bar). Before, four toolbars and a help paragraph all scrolled away.
+- **Right rail:** where the cursor is, then the latest status message (a refused edit's reason stays visible while you scroll), then the Bar fields, the Track list and fields, and Add a track. The fields are labelled in words (Tempo, Time, Key, Section, Repeat) rather than by symbol.
+- **Shortcuts:** the help paragraph became a native `<dialog>`, opened by `?` or the `?` button, grouped as Notes, Rhythm and bars, Techniques, Everything else. Keys typed inside it don't reach the editor, and closing it puts focus back on the tab.
+- **Scrolling:** the editor uses `usePlaybackScroll`, so its own scroll-mode switching went away.
+- **Unchanged:** the edit logic, keyboard handling, cursor and pending-fret overlays.
+
+Checked in headless Chrome at 1440 and 1280px:
+- the page doesn't move on load
+- arrows move the cursor, typing a fret applies it and enables Save, and Ctrl+Z undoes it
+- `?` opens the shortcuts, an `H` typed inside them doesn't edit, and Esc closes them and returns focus to the tab
+- the rail's fields and track list show the cursor's bar and track
+- with playback started, the page follows, and the playing row's top sits 16px under the pinned bar
 
 ### 3. Compare and blame
 
@@ -75,4 +83,4 @@ is untouched.
 ## Risks
 
 - alphaTab's follow-playback scrolls the window, which still works because the page scrolls. Only the offset changed, and it is now measured.
-- The editor's click and cursor maths use `getBoundingClientRect()` relative to the mount, so a pinned bar shouldn't move them. Phase 2 checks this in the browser.
+- The editor's click and cursor maths use `getBoundingClientRect()` relative to the mount, so the pinned bar doesn't move them. Phase 2 checked this with the keyboard; clicking on notes still needs a check by hand.

@@ -17,8 +17,8 @@ export const playerSettings = {
 
 /**
  * How the page follows playback. alphaTab scrolls to its cursor whenever it moves,
- * including when a score loads, which would yank the page past the song's title on
- * every visit, so following is on only while playing. The offset keeps the playing row
+ * including when a score loads or the editor re-renders after an edit, which would yank
+ * the page away from where the reader is, so following is on only while playing. The offset keeps the playing row
  * clear of the pinned bar, whose height changes as it wraps.
  */
 export function usePlaybackScroll(api: alphaTab.AlphaTabApi | null): void {
