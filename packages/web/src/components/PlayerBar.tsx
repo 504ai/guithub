@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Tool } from './Tool.js';
 import * as alphaTab from '@coderline/alphatab';
 
 const SOUNDFONT_URL = `${import.meta.env.BASE_URL}soundfont/sonivox.sf2`;
@@ -10,21 +11,28 @@ const SOUNDFONT_URL = `${import.meta.env.BASE_URL}soundfont/sonivox.sf2`;
 export const playerSettings = {
   enablePlayer: true,
   enableCursor: true,
-  enableUserInteraction: false
+  enableUserInteraction: false,
+  // Following playback puts the playing row this far below the window top, clear of the
+  // sticky top bar (~57 px) with room to spare. shortcut: fixed, assumes the bar doesn't wrap.
+  scrollOffsetY: -100
 } as const;
 
 const SPEEDS = [0.5, 0.75, 1, 1.25] as const;
 
 /**
  * Play/pause, stop, speed, metronome and loop for one alphaTab instance.
- * `beforePlay` lets an editor regenerate MIDI after edits; alphaTab only does so on load.
+ * `beforePlay` runs right before each start of playback: the editor rebuilds MIDI after
+ * edits there (alphaTab only does so on load) and moves the start to its cursor.
  */
 export function PlayerBar({
   api,
-  beforePlay
+  beforePlay,
+  toggleRef
 }: {
   api: alphaTab.AlphaTabApi | null;
   beforePlay?: () => void;
+  /** Receives the play/pause action, for a keyboard shortcut elsewhere on the page. */
+  toggleRef?: React.MutableRefObject<(() => void) | null>;
 }) {
   const [soundFont, setSoundFont] = useState<'none' | 'loading' | 'ready' | 'failed'>('none');
   const [playing, setPlaying] = useState(false);
@@ -32,6 +40,9 @@ export function PlayerBar({
   const [metronome, setMetronome] = useState(false);
   const [loop, setLoop] = useState(false);
   const [wantPlay, setWantPlay] = useState(false);
+  // The newest beforePlay, for a start that waits for the sounds to load.
+  const beforePlayRef = useRef(beforePlay);
+  beforePlayRef.current = beforePlay;
 
   useEffect(() => {
     if (!api) return;
@@ -53,6 +64,7 @@ export function PlayerBar({
   useEffect(() => {
     if (!api || !wantPlay || soundFont !== 'ready') return;
     setWantPlay(false);
+    beforePlayRef.current?.();
     api.play();
   }, [api, wantPlay, soundFont]);
 
@@ -63,8 +75,8 @@ export function PlayerBar({
       api.pause();
       return;
     }
-    beforePlay?.();
     if (soundFont === 'ready') {
+      beforePlay?.();
       api.play();
       return;
     }
@@ -75,53 +87,57 @@ export function PlayerBar({
     }
   };
 
+  if (toggleRef) toggleRef.current = soundFont === 'loading' ? null : playPause;
+
   return (
     <div className="player-bar" role="group" aria-label="Playback">
-      <button type="button" className="btn btn--primary" onClick={playPause} disabled={soundFont === 'loading'}>
-        {soundFont === 'loading' ? 'Loading sounds…' : playing ? 'Pause' : 'Play'}
-      </button>
-      <button type="button" className="btn" onClick={() => api.stop()}>
-        Stop
-      </button>
-      <label className="player-bar__field">
-        Speed
-        <select
-          value={speed}
-          onChange={e => {
-            const value = Number(e.target.value);
-            setSpeed(value);
-            api.playbackSpeed = value;
-          }}
-        >
-          {SPEEDS.map(s => (
-            <option key={s} value={s}>
-              {Math.round(s * 100)}%
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="player-bar__field">
-        <input
-          type="checkbox"
-          checked={metronome}
-          onChange={e => {
-            setMetronome(e.target.checked);
-            api.metronomeVolume = e.target.checked ? 1 : 0;
-          }}
-        />
-        Metronome
-      </label>
-      <label className="player-bar__field">
-        <input
-          type="checkbox"
-          checked={loop}
-          onChange={e => {
-            setLoop(e.target.checked);
-            api.isLooping = e.target.checked;
-          }}
-        />
-        Loop
-      </label>
+      <Tool
+        name={soundFont === 'loading' ? 'Loading sounds' : playing ? 'Pause' : 'Play'}
+        className="btn--primary"
+        onClick={playPause}
+        disabled={soundFont === 'loading'}
+      >
+        {soundFont === 'loading' ? '…' : playing ? '⏸︎' : '▶︎'}
+      </Tool>
+      <Tool name="Stop" onClick={() => api.stop()}>
+        ⏹{'︎'}
+      </Tool>
+      <select
+        aria-label="Speed"
+        title="Speed"
+        value={speed}
+        onChange={e => {
+          const value = Number(e.target.value);
+          setSpeed(value);
+          api.playbackSpeed = value;
+        }}
+      >
+        {SPEEDS.map(s => (
+          <option key={s} value={s}>
+            {Math.round(s * 100)}%
+          </option>
+        ))}
+      </select>
+      <Tool
+        name="Metronome"
+        aria-pressed={metronome}
+        onClick={() => {
+          setMetronome(!metronome);
+          api.metronomeVolume = metronome ? 0 : 1;
+        }}
+      >
+        ⏱{'︎'}
+      </Tool>
+      <Tool
+        name="Loop"
+        aria-pressed={loop}
+        onClick={() => {
+          setLoop(!loop);
+          api.isLooping = !loop;
+        }}
+      >
+        ⟳
+      </Tool>
       {soundFont === 'failed' && (
         <span className="player-bar__error">Could not load the sounds for playback.</span>
       )}

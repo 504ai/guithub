@@ -44,29 +44,33 @@ import {
 } from '@guithub/core';
 import { ApiError, api } from '../api.js';
 import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
+import { Tool } from '../components/Tool.js';
 import { applyScoreTheme, useTheme } from '../theme.js';
 
 type Cursor = NotePosition;
 type Op = (score: alphaTab.model.Score) => void;
 
-const RENDER_DELAY_MS = 150;
+/** Lets a burst of edits (fast typing, held arrow keys) start one render, not several. */
+const RENDER_DELAY_MS = 30;
 const CLIP_KEY = 'guithub-bar-clip';
 
-/** Toolbar label and shortcut for each technique. Shift+T is tie because T is triplet. */
-const EFFECT_UI: Record<NoteEffect, { label: string; key: string }> = {
-  hammer: { label: 'Hammer/pull', key: 'H' },
-  slide: { label: 'Slide', key: 'S' },
-  bend: { label: 'Bend', key: 'B' },
-  vibrato: { label: 'Vibrato', key: 'V' },
-  palmMute: { label: 'Palm mute', key: 'P' },
-  letRing: { label: 'Let ring', key: 'L' },
-  harmonic: { label: 'Harmonic', key: 'N' },
-  dead: { label: 'Dead note', key: 'X' },
-  ghost: { label: 'Ghost note', key: 'G' },
-  accent: { label: 'Accent', key: 'A' },
-  staccato: { label: 'Staccato', key: 'C' },
-  tie: { label: 'Tie', key: 'Shift+T' }
+/** Name, tab symbol and shortcut for each technique. Shift+T is tie because T is triplet. */
+const EFFECT_UI: Record<NoteEffect, { label: string; symbol: string; key: string }> = {
+  hammer: { label: 'Hammer/pull', symbol: 'H', key: 'H' },
+  slide: { label: 'Slide', symbol: '/', key: 'S' },
+  bend: { label: 'Bend', symbol: '↗', key: 'B' },
+  vibrato: { label: 'Vibrato', symbol: '∿', key: 'V' },
+  palmMute: { label: 'Palm mute', symbol: 'P.M.', key: 'P' },
+  letRing: { label: 'Let ring', symbol: 'l.r.', key: 'L' },
+  harmonic: { label: 'Harmonic', symbol: '◇', key: 'N' },
+  dead: { label: 'Dead note', symbol: '✕', key: 'X' },
+  ghost: { label: 'Ghost note', symbol: '( )', key: 'G' },
+  accent: { label: 'Accent', symbol: '>', key: 'A' },
+  staccato: { label: 'Staccato', symbol: '•', key: 'C' },
+  tie: { label: 'Tie', symbol: '‿', key: 'Shift+T' }
 };
+/** Note symbols in DURATIONS order: whole to 64th. */
+const DURATION_SYMBOLS = ['𝅝', '𝅗𝅥', '♩', '♪', '𝅘𝅥𝅯', '𝅘𝅥𝅰', '𝅘𝅥𝅱'];
 const SECOND_DIGIT_MS = 500;
 
 /** Tuning presets as MIDI notes, highest string first (alphaTab's order). */
@@ -101,7 +105,7 @@ function CommitField({
   value,
   onCommit,
   ...rest
-}: { label: string; value: string; onCommit: (value: string) => boolean } & Omit<
+}: { label: React.ReactNode; value: string; onCommit: (value: string) => boolean } & Omit<
   React.InputHTMLAttributes<HTMLInputElement>,
   'value' | 'onChange'
 >) {
@@ -146,6 +150,16 @@ function stringCount(score: alphaTab.model.Score, c: Cursor): number {
 }
 
 /**
+ * The y of each tab line at a beat (index = alphaTab string number, 1 = lowest). A tab
+ * bar's bounds run from its top line to its bottom line, so this works on empty bars too.
+ */
+function stringLines(beat: alphaTab.rendering.BeatBounds): number[] {
+  const strings = beat.beat.voice.bar.staff.tuning.length;
+  const { y, h } = beat.barBounds.visualBounds;
+  return Array.from({ length: strings + 1 }, (_, s) => y + ((strings - s) * h) / Math.max(1, strings - 1));
+}
+
+/**
  * Click-and-type tab editor. Every edit runs a core operation on a fresh copy of the
  * score and stores the resulting alphaTex, so undo is a list of texts and what is shown
  * is exactly what will be saved.
@@ -177,6 +191,13 @@ export function EditorPage() {
 
   const text = history.texts[history.index] ?? '';
   const dirty = history.index > 0;
+  const textRef = useRef(text);
+  textRef.current = text;
+  const parsed = useRef<{ text: string; score: alphaTab.model.Score } | null>(null);
+  const renderedText = useRef('');
+  /** Frets typed but not yet rendered, drawn over the score where they will appear. */
+  const [pending, setPending] = useState<{ x: number; y: number; w: number; h: number; label: string; bar: number }[]>([]);
+  const playToggle = useRef<(() => void) | null>(null);
 
   // Load the newest version (an old song is converted on the server first).
   useEffect(() => {
@@ -211,7 +232,8 @@ export function EditorPage() {
         includeNoteBounds: true
       },
       display: { layoutMode: alphaTab.LayoutMode.Page, staveProfile: alphaTab.StaveProfile.Tab, scale: 1 },
-      player: playerSettings
+      // Scrolling follows playback only while playing (see playerStateChanged below).
+      player: { ...playerSettings, scrollMode: alphaTab.ScrollMode.Off }
     });
     applyScoreTheme(instance.settings, theme);
     instance.updateSettings();
@@ -223,12 +245,15 @@ export function EditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadError]);
 
-  // Re-read the current text into a fresh model, shortly after the last change: a
-  // render of a long song takes ~0.5 s, so typing several frets renders once.
+  // Render the current text. A long song takes ~1 s to lay out, so typed frets are drawn
+  // straight away as `pending` overlays and the render replaces them.
   useEffect(() => {
     if (!text || !atApi) return;
     const timer = window.setTimeout(() => {
-      const fresh = importAlphaTex(text);
+      // apply already parsed this text to check it; reuse that instead of parsing again.
+      const fresh = parsed.current?.text === text ? parsed.current.score : importAlphaTex(text);
+      parsed.current = null;
+      renderedText.current = text;
       const last = fresh.tracks.length - 1;
       if (trackIndex > last) {
         // A track was removed (or an added one undone): show the last one instead.
@@ -259,18 +284,70 @@ export function EditorPage() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  // Draw the cursor box around the selected beat once alphaTab has laid it out.
+  // Draw the cursor on the selected string of the selected beat, as Guitar Pro does, once
+  // alphaTab has laid it out.
   const drawCursor = useCallback(() => {
     if (!atApi?.score) return setBox(null);
     const beat = beatAt(atApi.score, cursor);
-    const bounds = beat ? atApi.renderer.boundsLookup?.findBeat(beat)?.visualBounds : null;
-    setBox(bounds ? { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h } : null);
+    const bounds = beat ? atApi.renderer.boundsLookup?.findBeat(beat) : null;
+    if (!bounds) return setBox(null);
+    const note = bounds.notes?.find(n => n.note.string === cursor.string)?.noteHeadBounds;
+    if (note) return setBox({ x: note.x, y: note.y, w: note.w, h: note.h });
+    const lines = stringLines(bounds);
+    const y = lines[cursor.string];
+    // The size of a one-digit fret, which is about a line gap tall and 0.6 of that wide.
+    const h = Math.abs(lines[0]! - lines[1]!) + 1;
+    const w = Math.round(h * 0.6);
+    setBox(y === undefined ? null : { x: bounds.onNotesX - w / 2, y: y - h / 2, w, h });
   }, [atApi, cursor]);
   useEffect(() => {
     if (!atApi) return;
-    return atApi.renderFinished.on(drawCursor);
+    // postRenderFinished, not renderFinished: the bounds lookup is only complete then.
+    return atApi.postRenderFinished.on(drawCursor);
   }, [atApi, drawCursor]);
+  // alphaTab swaps in each part of the new drawing later than postRenderFinished (when it
+  // is on screen), and its own handler for this event does the swap; ours runs after it.
+  // Dropping an overlay only then avoids flashing the old fret.
+  useEffect(
+    () =>
+      atApi?.renderer.partialRenderFinished.on(part => {
+        if (renderedText.current !== textRef.current) return;
+        setPending(p => p.filter(o => o.bar < part.firstMasterBarIndex || o.bar > part.lastMasterBarIndex));
+      }),
+    [atApi]
+  );
   useEffect(drawCursor, [drawCursor]);
+
+  // The playback line shows only while playing; the edit cursor only while not.
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    if (!atApi) return;
+    let played: alphaTab.model.Beat | null = null;
+    const offBeat = atApi.playedBeatChanged.on(beat => {
+      played = beat;
+    });
+    const offState = atApi.playerStateChanged.on(e => {
+      const on = e.state === alphaTab.synth.PlayerState.Playing;
+      setPlaying(on);
+      // Otherwise every re-render after an edit scrolls back to where playback stopped.
+      atApi.settings.player.scrollMode = on ? alphaTab.ScrollMode.Continuous : alphaTab.ScrollMode.Off;
+      atApi.updateSettings();
+      // Pausing leaves the cursor on the beat that was playing, so Play resumes there.
+      // Stop leaves the cursor where it was.
+      const beat = played;
+      if (!on && !e.stopped && beat) {
+        setCursor(c =>
+          beat.voice.bar.staff.track.index !== c.track
+            ? c
+            : { ...c, staff: beat.voice.bar.staff.index, bar: beat.voice.bar.index, voice: beat.voice.index, beat: beat.index }
+        );
+      }
+    });
+    return () => {
+      offBeat();
+      offState();
+    };
+  }, [atApi]);
 
   // Clicking a note selects it; clicking elsewhere in a beat selects the beat.
   useEffect(() => {
@@ -288,18 +365,35 @@ export function EditorPage() {
       setCursor({ ...position(note.beat), string: note.string });
       focus();
     });
+    // Clicking between notes picks the string line nearest the mouse.
+    let mouseY = NaN;
+    const mount = mountRef.current;
+    const track = (event: MouseEvent) => {
+      if (mount) mouseY = event.clientY - mount.getBoundingClientRect().top;
+    };
+    mount?.addEventListener('mousedown', track, true);
     const offBeat = atApi.beatMouseDown.on(beat => {
-      setCursor(c => ({ ...c, ...position(beat) }));
+      const bounds = atApi.renderer.boundsLookup?.findBeat(beat);
+      const lines = bounds ? stringLines(bounds) : null;
+      let string: number | undefined;
+      lines?.forEach((y, s) => {
+        if (s > 0 && (string === undefined || Math.abs(y - mouseY) < Math.abs(lines[string]! - mouseY))) string = s;
+      });
+      setCursor(c => ({ ...c, ...position(beat), ...(string !== undefined && { string }) }));
       focus();
     });
     return () => {
+      mount?.removeEventListener('mousedown', track, true);
       offNote();
       offBeat();
     };
   }, [atApi]);
 
+  // Reads the newest text through a ref: a typed fret is applied a frame after the key
+  // press (so its overlay paints first), possibly before React has re-rendered.
   const apply = useCallback(
     (op: Op, describe: string): boolean => {
+      const text = textRef.current;
       if (!text) return false;
       try {
         const copy = importAlphaTex(text);
@@ -307,9 +401,12 @@ export function EditorPage() {
         const next = exportAlphaTex(copy);
         if (next === text) return true;
         // The server refuses text that reads back differently; say so now, not on save.
-        if (exportAlphaTex(importAlphaTex(next)) !== next) {
+        const reread = importAlphaTex(next);
+        if (exportAlphaTex(reread) !== next) {
           throw new EditError("alphaTab can't store that change without altering other parts of the song, so it wasn't made.");
         }
+        parsed.current = { text: next, score: reread };
+        textRef.current = next;
         setHistory(h => ({ texts: [...h.texts.slice(0, h.index + 1), next], index: h.index + 1 }));
         midiStale.current = true;
         setStatus(describe);
@@ -319,7 +416,7 @@ export function EditorPage() {
         return false;
       }
     },
-    [text]
+    []
   );
 
   // alphaTab counts strings from the lowest; tab readers count from the top line.
@@ -479,10 +576,21 @@ export function EditorPage() {
       const d = digits.current;
       window.clearTimeout(d.timer);
       d.text += event.key;
+      // Show the fret now; the real render takes about a second on a long song.
+      const at = box;
+      const label = d.text;
+      if (at) setPending(p => [...p.filter(o => o.x !== at.x || o.y !== at.y), { ...at, label, bar: cursor.bar }]);
       const commit = () => {
         const fret = Number(d.text);
         d.text = '';
-        typeFret(fret);
+        // A frame later, so the overlay paints before the edit's ~0.2 s of work.
+        requestAnimationFrame(() =>
+          window.setTimeout(() => {
+            typeFret(fret);
+            // Refused (or no change): nothing will render, so drop the overlay now.
+            if (renderedText.current === textRef.current) setPending([]);
+          })
+        );
       };
       // Two digits within half a second make 10-24; one digit commits after the pause.
       if (d.text.length === 2 || Number(d.text) > 2) commit();
@@ -491,6 +599,10 @@ export function EditorPage() {
     }
     const handled = (() => {
       switch (true) {
+        // Only on the tab itself: on a focused button, Space already presses that button.
+        case event.key === ' ' && event.target === surfaceRef.current:
+          playToggle.current?.();
+          return true;
         case mod && event.key.toLowerCase() === 'z' && event.shiftKey:
         case mod && event.key.toLowerCase() === 'y':
           redo();
@@ -588,7 +700,7 @@ export function EditorPage() {
   const here = noteHere();
 
   return (
-    <div className="container container--wide editor" onKeyDown={onKeyDown}>
+    <div className={`container container--wide editor ${playing ? 'editor--playing' : ''}`} onKeyDown={onKeyDown}>
       <div className="page-header">
         <div>
           <div className="breadcrumb">
@@ -660,125 +772,81 @@ export function EditorPage() {
         </div>
       )}
 
-      <div className="editor__toolbar" role="toolbar" aria-label="Edit">
-        <button type="button" className="btn" onClick={undo} disabled={history.index === 0} title="Ctrl+Z">
-          Undo
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={redo}
-          disabled={history.index >= history.texts.length - 1}
-          title="Ctrl+Shift+Z"
-        >
-          Redo
-        </button>
-        <button type="button" className="btn" onClick={() => apply(s => deleteNote(s, cursor), 'Deleted note')} disabled={!here} title="Delete">
-          Delete note
-        </button>
-        <button type="button" className="btn" onClick={() => apply(s => setRest(s, cursor), 'Made a rest')} title="R">
-          Make rest
-        </button>
-        <label className="player-bar__field">
-          Fret
-          <input
-            type="number"
-            min={0}
-            max={30}
-            style={{ width: 64 }}
-            value={here?.fret ?? ''}
-            onChange={event => event.target.value !== '' && typeFret(Number(event.target.value))}
-          />
-        </label>
+      <div className="editor__toolbar" role="toolbar" aria-label="Notes and rhythm">
+        <Tool name="Undo" keys="Ctrl+Z" onClick={undo} disabled={history.index === 0}>↶</Tool>
+        <Tool name="Redo" keys="Ctrl+Shift+Z" onClick={redo} disabled={history.index >= history.texts.length - 1}>↷</Tool>
+        <span className="editor__sep" />
+        <input
+          aria-label="Fret"
+          title="Fret (type a number)"
+          placeholder="fret"
+          type="number"
+          min={0}
+          max={30}
+          style={{ width: 64 }}
+          value={here?.fret ?? ''}
+          onChange={event => event.target.value !== '' && typeFret(Number(event.target.value))}
+        />
+        <Tool name="Delete note" keys="Delete" onClick={() => apply(s => deleteNote(s, cursor), 'Deleted note')} disabled={!here}>⌫</Tool>
+        <Tool name="Make rest" keys="R" className="music" onClick={() => apply(s => setRest(s, cursor), 'Made a rest')}>𝄽</Tool>
+        <span className="editor__sep" />
+        {DURATIONS.map((d, i) => (
+          <Tool
+            key={d}
+            name={durationName(d)[0]!.toUpperCase() + durationName(d).slice(1)}
+            keys={`Alt+${i + 1}`}
+            className="music"
+            aria-pressed={beatHere?.duration === d}
+            disabled={!beatHere}
+            onClick={() => changeDuration(d)}
+          >
+            {DURATION_SYMBOLS[i]}
+          </Tool>
+        ))}
+        <Tool name="Dotted" keys="." className="music" aria-pressed={(beatHere?.dots ?? 0) > 0} onClick={() => apply(s => toggleDot(s, cursor), 'Toggled dot')}>♩.</Tool>
+        <Tool name="Triplet" keys="T" className="music" aria-pressed={beatHere?.tupletNumerator === 3} onClick={() => apply(s => toggleTriplet(s, cursor), 'Toggled triplet')}>♪³</Tool>
+        <span className="editor__sep" />
+        <Tool name="Add beat after this one" keys="I or Insert" className="music" onClick={addBeat}>+♩</Tool>
+        <Tool name="Delete beat" keys="Ctrl+Delete" className="music" onClick={removeBeat}>−♩</Tool>
+        <Tool name="Insert bar before" onClick={() => addBar(false)}>+▯</Tool>
+        <Tool name="Insert bar after" onClick={() => addBar(true)}>▯+</Tool>
+        <Tool name="Delete bar" onClick={removeBar} disabled={barCount <= 1}>−▯</Tool>
+        <Tool name="Copy bar" keys="Ctrl+C" onClick={copy}>⧉</Tool>
+        <Tool name="Paste bar" keys="Ctrl+V" onClick={paste}>⎘</Tool>
         <span className="editor__position" aria-live="polite">
           Bar {cursor.bar + 1} · beat {cursor.beat + 1} · string {shown(cursor.string)}
           {here ? ` · fret ${here.fret}` : ' · empty'}
           {fillWarning}
         </span>
       </div>
-      <div className="editor__toolbar" role="toolbar" aria-label="Rhythm and bars">
-        <label className="player-bar__field">
-          Length
-          <select
-            value={beatHere?.duration ?? ''}
-            onChange={event => changeDuration(Number(event.target.value))}
-            disabled={!beatHere}
-          >
-            {DURATIONS.map((d, i) => (
-              <option key={d} value={d}>
-                {durationName(d)} (Alt+{i + 1})
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          type="button"
-          className="btn"
-          aria-pressed={(beatHere?.dots ?? 0) > 0}
-          onClick={() => apply(s => toggleDot(s, cursor), 'Toggled dot')}
-          title="."
-        >
-          Dotted
-        </button>
-        <button
-          type="button"
-          className="btn"
-          aria-pressed={beatHere?.tupletNumerator === 3}
-          onClick={() => apply(s => toggleTriplet(s, cursor), 'Toggled triplet')}
-          title="T"
-        >
-          Triplet
-        </button>
-        <button type="button" className="btn" onClick={addBeat} title="I or Insert">
-          Add beat
-        </button>
-        <button type="button" className="btn" onClick={removeBeat} title="Ctrl+Delete">
-          Delete beat
-        </button>
-        <button type="button" className="btn" onClick={() => addBar(false)}>
-          Insert bar before
-        </button>
-        <button type="button" className="btn" onClick={() => addBar(true)}>
-          Insert bar after
-        </button>
-        <button type="button" className="btn" onClick={removeBar} disabled={barCount <= 1}>
-          Delete bar
-        </button>
-        <button type="button" className="btn" onClick={copy} title="Ctrl+C">
-          Copy bar
-        </button>
-        <button type="button" className="btn" onClick={paste} title="Ctrl+V">
-          Paste bar
-        </button>
-      </div>
       <div className="editor__toolbar" role="toolbar" aria-label="Techniques">
         {NOTE_EFFECTS.map(effect => (
-          <button
+          <Tool
             key={effect}
-            type="button"
-            className="btn"
+            name={
+              effect === 'bend' && bendHere > 0
+                ? `${bendHere === 1 ? 'Half' : 'Full'} bend (press again for ${bendHere === 1 ? 'full' : 'none'})`
+                : EFFECT_UI[effect].label
+            }
+            keys={EFFECT_UI[effect].key}
             disabled={!here}
             aria-pressed={effect === 'bend' ? bendHere > 0 : effectsHere.includes(effect)}
             onClick={() => toggleEffect(effect)}
-            title={EFFECT_UI[effect].key}
           >
-            {effect === 'bend' && bendHere > 0
-              ? bendHere === 1
-                ? 'Half bend'
-                : 'Full bend'
-              : EFFECT_UI[effect].label}
-          </button>
+            {EFFECT_UI[effect].symbol}
+            {effect === 'bend' && bendHere > 0 && (bendHere === 1 ? '½' : '1')}
+          </Tool>
         ))}
       </div>
       <div className="editor__toolbar" role="toolbar" aria-label={`Bar ${barNo}`}>
-        <span className="editor__position">Bar {barNo}:</span>
         <CommitField
-          label="Tempo"
+          label={<span className="music" aria-hidden>♩=</span>}
+          aria-label={`Tempo from bar ${barNo}`}
           type="number"
           min={20}
           max={400}
           style={{ width: 72 }}
-          title={cursor.bar > 0 ? "Clear it to drop this bar's own tempo change" : undefined}
+          title={cursor.bar > 0 ? "Tempo. Clear it to drop this bar's own tempo change" : 'Tempo'}
           value={structure ? String(structure.tempo) : ''}
           onCommit={value =>
             apply(
@@ -788,31 +856,34 @@ export function EditorPage() {
           }
         />
         <CommitField
-          label="Time"
+          label={null}
+          aria-label={`Time signature from bar ${barNo}`}
+          title="Time signature, like 4/4 or 7/8"
           style={{ width: 56 }}
           value={structure ? `${structure.numerator}/${structure.denominator}` : ''}
           onCommit={changeTime}
         />
-        <label className="player-bar__field">
-          Key
-          <select
-            value={structure?.key ?? 0}
-            disabled={!structure}
-            onChange={event => {
-              const key = Number(event.target.value);
-              apply(s => setKey(s, cursor.bar, key), `Key of ${KEY_NAMES[key + 7]} major from bar ${barNo}`);
-            }}
-          >
-            {KEY_NAMES.map((name, i) => (
-              <option key={name} value={i - 7}>
-                {name} major / {MINOR_NAMES[i]} minor
-              </option>
-            ))}
-          </select>
-        </label>
+        <select
+          aria-label={`Key from bar ${barNo}`}
+          title="Key signature"
+          value={structure?.key ?? 0}
+          disabled={!structure}
+          onChange={event => {
+            const key = Number(event.target.value);
+            apply(s => setKey(s, cursor.bar, key), `Key of ${KEY_NAMES[key + 7]} major from bar ${barNo}`);
+          }}
+        >
+          {KEY_NAMES.map((name, i) => (
+            <option key={name} value={i - 7}>
+              {i === 7 ? '♮' : i < 7 ? `${7 - i}♭` : `${i - 7}♯`} {name} / {MINOR_NAMES[i]}m
+            </option>
+          ))}
+        </select>
         <CommitField
-          label="Section"
-          placeholder="none"
+          label={<span className="editor__section-mark" aria-hidden>A</span>}
+          aria-label={`Section name at bar ${barNo}`}
+          title="Section name (empty for none)"
+          placeholder="section"
           maxLength={MAX_SECTION_LENGTH}
           style={{ width: 120 }}
           value={structure?.section ?? ''}
@@ -823,9 +894,9 @@ export function EditorPage() {
             )
           }
         />
-        <button
-          type="button"
-          className="btn"
+        <Tool
+          name="Repeat start"
+          className="music"
           disabled={!structure}
           aria-pressed={structure?.repeatStart ?? false}
           onClick={() =>
@@ -836,11 +907,12 @@ export function EditorPage() {
             )
           }
         >
-          Repeat start
-        </button>
-        <label className="player-bar__field">
-          Repeat end
+          𝄆
+        </Tool>
+        <label className="player-bar__field" title="Repeat end: how many times the section plays">
+          <span className="music" aria-hidden>𝄇</span>
           <select
+            aria-label={`Repeat end at bar ${barNo}`}
             value={structure?.repeatEnd ?? 0}
             disabled={!structure}
             onChange={event => {
@@ -853,12 +925,12 @@ export function EditorPage() {
               }
             }}
           >
-            <option value={0}>none</option>
+            <option value={0}>–</option>
             {[...new Set([2, 3, 4, 5, 6, 7, 8, structure?.repeatEnd || 2])]
               .sort((a, b) => a - b)
               .map(n => (
                 <option key={n} value={n}>
-                  play {n}×
+                  ×{n}
                 </option>
               ))}
           </select>
@@ -866,41 +938,41 @@ export function EditorPage() {
       </div>
       <div className="editor__toolbar" role="toolbar" aria-label="Track">
         <CommitField
-          label="Track name"
+          label={null}
+          aria-label="Track name"
+          title="Track name"
           maxLength={MAX_TRACK_NAME_LENGTH}
           style={{ width: 140 }}
           value={trackHere?.name ?? ''}
           onCommit={value => apply(s => renameTrack(s, cursor.track, value), `Renamed the track to ${value.trim()}`)}
         />
-        <label className="player-bar__field">
-          Tuning
-          <select
-            value={tuningPreset}
-            disabled={!trackHere || trackHere.isPercussion}
-            onChange={event => {
-              const preset = TUNINGS[Number(event.target.value)];
-              if (preset) apply(s => setTuning(s, cursor.track, preset.notes), `Tuning: ${preset.name}`);
-            }}
-          >
-            {tuningPreset < 0 && (
-              <option value={-1}>{trackHere?.isPercussion ? 'drums' : tuningLabel(tuningHere)}</option>
-            )}
-            {TUNINGS.map((t, i) =>
-              t.notes.length === tuningHere.length ? (
-                <option key={t.name} value={i}>
-                  {t.name} ({tuningLabel(t.notes)})
-                </option>
-              ) : null
-            )}
-          </select>
-        </label>
-        <button type="button" className="btn" onClick={deleteTrack} disabled={tracks.length <= 1}>
-          Remove track
-        </button>
-        <span className="editor__position">New track:</span>
+        <select
+          aria-label="Tuning"
+          title="Tuning (frets stay, so the pitch changes)"
+          value={tuningPreset}
+          disabled={!trackHere || trackHere.isPercussion}
+          onChange={event => {
+            const preset = TUNINGS[Number(event.target.value)];
+            if (preset) apply(s => setTuning(s, cursor.track, preset.notes), `Tuning: ${preset.name}`);
+          }}
+        >
+          {tuningPreset < 0 && (
+            <option value={-1}>{trackHere?.isPercussion ? 'drums' : tuningLabel(tuningHere)}</option>
+          )}
+          {TUNINGS.map((t, i) =>
+            t.notes.length === tuningHere.length ? (
+              <option key={t.name} value={i}>
+                {t.name} ({tuningLabel(t.notes)})
+              </option>
+            ) : null
+          )}
+        </select>
+        <Tool name="Remove this track" onClick={deleteTrack} disabled={tracks.length <= 1}>🗑︎</Tool>
+        <span className="editor__sep" />
         <input
           aria-label="New track name"
-          placeholder="Name"
+          title="New track name"
+          placeholder="new track"
           maxLength={MAX_TRACK_NAME_LENGTH}
           style={{ width: 120 }}
           value={newTrack.name}
@@ -911,6 +983,7 @@ export function EditorPage() {
         />
         <select
           aria-label="New track tuning"
+          title="New track tuning"
           value={newTrack.tuning}
           onChange={event => setNewTrack(t => ({ ...t, tuning: Number(event.target.value) }))}
         >
@@ -920,9 +993,7 @@ export function EditorPage() {
             </option>
           ))}
         </select>
-        <button type="button" className="btn" onClick={createTrack} disabled={!newTrack.name.trim()}>
-          Add track
-        </button>
+        <Tool name="Add track" onClick={createTrack} disabled={!newTrack.name.trim()}>+</Tool>
       </div>
       <p className="editor__help">
         Click a note or beat. Type a fret number · ←/→ beat · ↑/↓ string · Alt+↑/↓ move the note to
@@ -937,12 +1008,17 @@ export function EditorPage() {
 
       <PlayerBar
         api={atApi}
+        toggleRef={playToggle}
         beforePlay={() => {
           // alphaTab regenerates MIDI only on load; after edits, rebuild it before playing.
           if (midiStale.current && atApi) {
             atApi.loadMidiForScore();
             midiStale.current = false;
           }
+          // Play from the cursor, as Guitar Pro does.
+          const beat = atApi?.score ? beatAt(atApi.score, cursor) : null;
+          const start = beat ? atApi?.tickCache?.getBeatStart(beat) : undefined;
+          if (atApi && start !== undefined) atApi.tickPosition = start;
         }}
       />
 
@@ -950,12 +1026,19 @@ export function EditorPage() {
         {!score && <p className="tab-viewer__status">Loading…</p>}
         <div className="tab-viewer__surface" ref={surfaceRef} tabIndex={0} aria-label="Tab. Use the keyboard shortcuts above to edit.">
           <div ref={mountRef} className="tab-viewer__mount" />
-          {box && (
-            <div
-              className="editor__cursor"
-              style={{ left: box.x - 2, top: box.y - 2, width: box.w + 4, height: box.h + 4 }}
-            />
-          )}
+          <div className="tab-viewer__overlays">
+            {pending.map(o => (
+              <div key={`${o.x},${o.y}`} className="editor__pending" style={{ left: o.x + o.w / 2, top: o.y + o.h / 2, minWidth: o.w, minHeight: o.h }}>
+                {o.label}
+              </div>
+            ))}
+            {box && (
+              <div
+                className="editor__cursor"
+                style={{ left: box.x - 2, top: box.y - 2, width: box.w + 4, height: box.h + 4 }}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>
