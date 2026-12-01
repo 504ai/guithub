@@ -31,6 +31,8 @@ Server tests resolve `@guithub/core` to its TS source via an alias in `packages/
 
 First admin (no HTTP path exists to create one): `npm run create-admin -- --username alice --name "Alice" --email a@example.com` (password from `GUITHUB_ADMIN_PASSWORD`, else generated and printed).
 
+Local testing: use `./data` (the default `GUITHUB_DATA_DIR`, gitignored) — don't point the server at a temp or scratch folder, since those get cleaned up and take the test account with them. `.claude/launch.json` defines `api` (the built server on :8080 with `./data`) and `web` (Vite on :5173) for the Claude desktop app's preview. Rebuild (`npm run build -w @guithub/web`, or the server/core) before restarting it. If `./data` is empty, create a test admin with `create-admin` and keep its password in `data/admin-password.txt`; never print it in chat or commit it.
+
 Remove a member's access: `npm run disable-user -- --username bob` (keeps the account and history, drops all sessions; an admin reset link re-enables it; warns if they were a band's only manager).
 
 Debug scripts in `scripts/` import from `packages/core/dist`, so build core first:
