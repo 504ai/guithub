@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { TabViewer, type BarHighlight } from '../components/TabViewer.js';
 import { BarStrip } from '../components/BarStrip.js';
+import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { relativeTime } from '../format.js';
 import type { BarChange, ChangeKind, SongDiff, TrackDiff, Version } from '../types.js';
 
@@ -132,71 +133,134 @@ export function ComparePage() {
   const afterTrackIndex = track ? trackIndexFor(track, 'after') : null;
 
   const scrollToBar = (position: number) => {
-    document
-      .getElementById(`change-${position}`)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const target = document.getElementById(`change-${position}`);
+    const list = target?.parentElement;
+    if (!target || !list) return;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'start' });
+    // The bar previews above the target render as they scroll into view and grow, which
+    // pushes it down after the scroll has aimed. Follow it until they settle, unless the
+    // reader takes over.
+    let first = true;
+    const follow = new ResizeObserver(() => {
+      if (first) first = false;
+      else target.scrollIntoView({ block: 'start' });
+    });
+    const stop = () => {
+      follow.disconnect();
+      window.removeEventListener('wheel', stop);
+      window.removeEventListener('touchstart', stop);
+      window.removeEventListener('keydown', stop);
+    };
+    follow.observe(list);
+    window.addEventListener('wheel', stop, { passive: true });
+    window.addEventListener('touchstart', stop, { passive: true });
+    window.addEventListener('keydown', stop);
+    window.setTimeout(stop, 2000);
   };
 
+  const versionOptions = versions.map(version => (
+    <option key={version.commit} value={version.commit}>
+      {version.message} — {version.authorName}, {relativeTime(version.date)}
+    </option>
+  ));
+
+  const showTrack = diff && !loading && changedTracks.length > 0 && track;
+
   return (
-    <div className="container container--wide">
-      <div className="page-header">
-        <div>
-          <div className="breadcrumb">
-            <Link to="/">Songs</Link> / <Link to={`/${slug}`}>{slug}</Link> / Compare
-          </div>
-          <h1>Compare versions</h1>
-        </div>
-        <div className="page-header__actions">
-          <div className="segmented">
-            <button
-              className={`segmented__option ${layout === 'unified' ? 'segmented__option--active' : ''}`}
-              onClick={() => setLayout('unified')}
-            >
-              Unified
-            </button>
-            <button
-              className={`segmented__option ${layout === 'split' ? 'segmented__option--active' : ''}`}
-              onClick={() => setLayout('split')}
-            >
-              Side by side
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginBottom: 20 }}>
+    <ScoreLayout
+      // Side by side needs the full width for two sheets.
+      className={layout === 'split' ? 'score-layout--full' : ''}
+      crumbs={
+        <>
+          <Link to="/">Songs</Link> / <Link to={`/${slug}`}>{slug}</Link> / Compare
+        </>
+      }
+      title="Compare versions"
+      controls={
         <div className="version-pickers">
-          <div className="field">
-            <label htmlFor="from">From</label>
-            <select
-              id="from"
-              value={from}
-              onChange={event => setSearchParams({ from: event.target.value, to })}
-            >
-              {versions.map(version => (
-                <option key={version.commit} value={version.commit}>
-                  {version.message} — {version.authorName}, {relativeTime(version.date)}
-                </option>
-              ))}
+          <label className="picker">
+            <span>From</span>
+            <select value={from} onChange={event => setSearchParams({ from: event.target.value, to })}>
+              {versionOptions}
             </select>
-          </div>
-          <div className="field">
-            <label htmlFor="to">To</label>
-            <select
-              id="to"
-              value={to}
-              onChange={event => setSearchParams({ from, to: event.target.value })}
-            >
-              {versions.map(version => (
-                <option key={version.commit} value={version.commit}>
-                  {version.message} — {version.authorName}, {relativeTime(version.date)}
-                </option>
-              ))}
+          </label>
+          <span className="picker__arrow" aria-hidden="true">→</span>
+          <label className="picker">
+            <span>To</span>
+            <select value={to} onChange={event => setSearchParams({ from, to: event.target.value })}>
+              {versionOptions}
             </select>
-          </div>
+          </label>
         </div>
-      </div>
-
+      }
+      actions={
+        <div className="segmented" role="group" aria-label="Layout">
+          <button
+            className={`segmented__option ${layout === 'unified' ? 'segmented__option--active' : ''}`}
+            aria-pressed={layout === 'unified'}
+            onClick={() => setLayout('unified')}
+          >
+            Unified
+          </button>
+          <button
+            className={`segmented__option ${layout === 'split' ? 'segmented__option--active' : ''}`}
+            aria-pressed={layout === 'split'}
+            onClick={() => setLayout('split')}
+          >
+            Side by side
+          </button>
+        </div>
+      }
+      toolbar={
+        showTrack ? (
+          <div className="chips-row">
+            {changedTracks.length > 1 && (
+              <div className="chips" role="group" aria-label="Changed tracks">
+                {changedTracks.map((candidate, index) => (
+                  <button
+                    key={candidate.path ?? candidate.name}
+                    className="chip"
+                    aria-pressed={index === activeTrack}
+                    onClick={() => setActiveTrack(index)}
+                  >
+                    {candidate.name}
+                    <span className="chip__count">{candidate.bars.length}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="track-summary">
+              <span className="track-summary__name">{track.name}</span>
+              {track.barsAdded > 0 && <span className="stat stat--added">+{track.barsAdded} bars</span>}
+              {track.barsRemoved > 0 && <span className="stat stat--removed">−{track.barsRemoved} bars</span>}
+              {track.barsModified > 0 && <span className="stat stat--modified">~{track.barsModified} changed</span>}
+              {track.barsMoved > 0 && <span className="stat stat--moved">⇄{track.barsMoved} moved</span>}
+            </div>
+          </div>
+        ) : undefined
+      }
+      right={
+        showTrack && layout === 'unified' && track.bars.length > 0 ? (
+          <RailSection title={`Changed bars in ${track.name}`}>
+            <div className="rail-list">
+              {track.bars.map((bar, index) => {
+                const position = (bar.afterIndex ?? bar.beforeIndex ?? 0) + 1;
+                return (
+                  <button key={index} className="rail-item" onClick={() => scrollToBar(position)}>
+                    <span className="rail-item__name">
+                      <span className={`kind-dot kind-dot--${bar.kind}`} aria-hidden="true" />
+                      Bar {position} <span className="rail-item__kind">{KIND_LABELS[bar.kind]}</span>
+                    </span>
+                    <span className="rail-item__meta">{bar.summary}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </RailSection>
+        ) : undefined
+      }
+    >
       {error && <div className="error-banner">{error}</div>}
       {loading && <p>Comparing…</p>}
 
@@ -207,9 +271,9 @@ export function ComparePage() {
           )}
 
           {diff.metadata.length > 0 && (
-            <div className="card" style={{ marginBottom: 20 }}>
+            <div className="card card--spaced">
               <h2 className="panel-title">Song settings</h2>
-              <ul className="change__details" style={{ paddingLeft: 18 }}>
+              <ul className="change__details change__details--settings">
                 {diff.metadata.map(change => (
                   <li key={change.field}>
                     <strong>{change.field}</strong>: {change.before || '(empty)'} →{' '}
@@ -221,7 +285,7 @@ export function ComparePage() {
           )}
 
           {diff.structure.length > 0 && (
-            <div className="card" style={{ marginBottom: 20 }}>
+            <div className="card card--spaced">
               <h2 className="panel-title">Structure</h2>
               <div className="change-list">
                 {diff.structure.map((bar, index) => (
@@ -239,32 +303,8 @@ export function ComparePage() {
             </div>
           )}
 
-          {changedTracks.length > 0 && track && (
+          {showTrack && (
             <>
-              <div className="tabs">
-                {changedTracks.map((candidate, index) => (
-                  <button
-                    key={candidate.path ?? candidate.name}
-                    className={`tab ${index === activeTrack ? 'tab--active' : ''}`}
-                    onClick={() => setActiveTrack(index)}
-                  >
-                    {candidate.name}
-                    <span className="version-row__meta">
-                      {' '}
-                      ({candidate.bars.length})
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="track-summary">
-                <span className="track-summary__name">{track.name}</span>
-                {track.barsAdded > 0 && <span className="stat stat--added">+{track.barsAdded} bars</span>}
-                {track.barsRemoved > 0 && <span className="stat stat--removed">−{track.barsRemoved} bars</span>}
-                {track.barsModified > 0 && <span className="stat stat--modified">~{track.barsModified} changed</span>}
-                {track.barsMoved > 0 && <span className="stat stat--moved">⇄{track.barsMoved} moved</span>}
-              </div>
-
               {layout === 'unified' ? (
                 <>
                   <h2 className="panel-title">
@@ -307,7 +347,7 @@ export function ComparePage() {
                 </div>
               )}
 
-              <h2 className="panel-title" style={{ marginTop: 28 }}>
+              <h2 className="panel-title panel-title--section">
                 {track.bars.length} change{track.bars.length === 1 ? '' : 's'} in {track.name}
               </h2>
               <div className="change-list">
@@ -326,7 +366,7 @@ export function ComparePage() {
           )}
         </>
       )}
-    </div>
+    </ScoreLayout>
   );
 }
 

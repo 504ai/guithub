@@ -68,7 +68,8 @@ export function BarStrip({ data, trackIndex, bar, tone, label }: BarStripProps) 
         justifyLastSystem: false,
         scale: 0.85
       },
-      player: { enablePlayer: false }
+      // Off, or every strip that renders as it scrolls into view drags the page to it.
+      player: { enablePlayer: false, scrollMode: alphaTab.ScrollMode.Off }
     });
 
     // A one-bar strip is not a title page.

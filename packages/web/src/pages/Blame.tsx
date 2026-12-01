@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { TabViewer, type BarHighlight } from '../components/TabViewer.js';
+import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { exactTime, relativeTime } from '../format.js';
 import { useAuthorColor, withAlpha } from '../authors.js';
 import type { BlameLine, CanonicalSong, SongMetadata, Version } from '../types.js';
@@ -112,110 +113,70 @@ export function BlamePage() {
     return match ? Number(match[1]) - 1 : null;
   }, [trackPath]);
 
+  const tracks = metadata?.tracks ?? [];
+
   return (
-    <div className="container container--wide">
-      <div className="page-header">
-        <div>
-          <div className="breadcrumb">
-            <Link to="/">Songs</Link> / <Link to={`/${slug}`}>{slug}</Link> / Blame
-          </div>
-          <h1>Who wrote what</h1>
-          <p>Every bar coloured by the person who last changed it.</p>
-        </div>
-        <div className="page-header__actions">
+    <ScoreLayout
+      crumbs={
+        <>
+          <Link to="/">Songs</Link> / <Link to={`/${slug}`}>{slug}</Link> / Blame
+        </>
+      }
+      title="Who wrote what"
+      meta="Every bar coloured by the person who last changed it."
+      controls={
+        <label className="picker">
+          <span>Version</span>
+          <select value={commit} onChange={event => setSearchParams({ v: event.target.value })}>
+            {versions.map(version => (
+              <option key={version.commit} value={version.commit}>
+                {version.message} — {version.authorName}, {relativeTime(version.date)}
+              </option>
+            ))}
+          </select>
+        </label>
+      }
+      actions={
+        <div className="segmented" role="group" aria-label="Colour bars by">
           <button
-            className={`btn ${mode === 'author' ? 'btn--primary' : ''}`}
+            className={`segmented__option ${mode === 'author' ? 'segmented__option--active' : ''}`}
+            aria-pressed={mode === 'author'}
             onClick={() => setMode('author')}
           >
             By author
           </button>
           <button
-            className={`btn ${mode === 'age' ? 'btn--primary' : ''}`}
+            className={`segmented__option ${mode === 'age' ? 'segmented__option--active' : ''}`}
+            aria-pressed={mode === 'age'}
             onClick={() => setMode('age')}
           >
             By age
           </button>
         </div>
-      </div>
-
-      {error && <div className="error-banner">{error}</div>}
-
-      {metadata && metadata.tracks.length > 1 && (
-        <div className="tabs">
-          {metadata.tracks.map(track => (
-            <button
-              key={track.path}
-              className={`tab ${trackPath === track.path ? 'tab--active' : ''}`}
-              onClick={() => setTrackPath(track.path)}
-            >
-              {track.name}
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="layout-sidebar">
-        <div>
-          {commit && (
-            <TabViewer
-              key={`${commit}-${trackPath}`}
-              fileUrl={api.scoreUrl(slug, commit)}
-              trackIndex={trackIndex}
-              highlights={highlights}
-            />
-          )}
-
-          <div className="card" style={{ marginTop: 16 }}>
-            <h2 className="panel-title">Bar by bar</h2>
-            {loading ? (
-              <p>Loading…</p>
-            ) : (
-              <table className="blame-table">
-                <thead>
-                  <tr>
-                    <th className="blame-table__bar">Bar</th>
-                    <th>Author</th>
-                    <th>When</th>
-                    <th>Version</th>
-                    <th>Content</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {blame.map(line => (
-                    <tr key={line.bar}>
-                      <td className="blame-table__bar">{line.bar + 1}</td>
-                      <td className="blame-table__author">
-                        <span className="author-chip">
-                          <span
-                            className="author-chip__dot"
-                            style={{ background: colorFor(line.authorName) }}
-                          />
-                          {line.authorName}
-                        </span>
-                      </td>
-                      <td title={exactTime(line.date)}>{relativeTime(line.date)}</td>
-                      <td>{line.summary}</td>
-                      <td className="blame-table__content" title={line.content}>
-                        {line.content}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+      }
+      toolbar={
+        tracks.length > 1 ? (
+          <div className="chips" role="group" aria-label="Track">
+            {tracks.map(track => (
+              <button
+                key={track.path}
+                className="chip"
+                aria-pressed={trackPath === track.path}
+                onClick={() => setTrackPath(track.path)}
+              >
+                {track.name}
+              </button>
+            ))}
           </div>
-        </div>
-
-        <div>
-          <div className="card">
-            <h2 className="panel-title">Contributors to this track</h2>
+        ) : undefined
+      }
+      right={
+        <>
+          <RailSection title="Contributors to this track">
             <div className="version-list">
               {authors.map(([name, count]) => (
-                <div key={name} className="version-row">
-                  <span
-                    className="author-chip__dot"
-                    style={{ background: colorFor(name), width: 14, height: 14 }}
-                  />
+                <div key={name} className="version-row version-row--static">
+                  <span className="author-chip__dot author-chip__dot--large" style={{ background: colorFor(name) }} />
                   <span className="version-row__main">
                     <span className="version-row__message">{name}</span>
                     <span className="version-row__meta">
@@ -226,25 +187,71 @@ export function BlamePage() {
                 </div>
               ))}
             </div>
-          </div>
+          </RailSection>
+          {mode === 'age' && (
+            <RailSection title="Age">
+              <div className="age-key">
+                <span className="age-key__ramp" aria-hidden="true" />
+                <span className="age-key__labels">
+                  <span>Older</span>
+                  <span>Newer</span>
+                </span>
+              </div>
+            </RailSection>
+          )}
+        </>
+      }
+    >
+      {error && <div className="error-banner">{error}</div>}
 
-          <div className="card" style={{ marginTop: 16 }}>
-            <h2 className="panel-title">Version</h2>
-            <div className="field" style={{ marginBottom: 0 }}>
-              <select
-                value={commit}
-                onChange={event => setSearchParams({ v: event.target.value })}
-              >
-                {versions.map(version => (
-                  <option key={version.commit} value={version.commit}>
-                    {version.message} — {version.authorName}, {relativeTime(version.date)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
+      {commit && (
+        <TabViewer
+          key={`${commit}-${trackPath}`}
+          fileUrl={api.scoreUrl(slug, commit)}
+          trackIndex={trackIndex}
+          highlights={highlights}
+        />
+      )}
+
+      <div className="card card--after">
+        <h2 className="panel-title">Bar by bar</h2>
+        {loading ? (
+          <p>Loading…</p>
+        ) : (
+          <table className="blame-table">
+            <thead>
+              <tr>
+                <th className="blame-table__bar">Bar</th>
+                <th>Author</th>
+                <th>When</th>
+                <th>Version</th>
+                <th>Content</th>
+              </tr>
+            </thead>
+            <tbody>
+              {blame.map(line => (
+                <tr key={line.bar}>
+                  <td className="blame-table__bar">{line.bar + 1}</td>
+                  <td className="blame-table__author">
+                    <span className="author-chip">
+                      <span
+                        className="author-chip__dot"
+                        style={{ background: colorFor(line.authorName) }}
+                      />
+                      {line.authorName}
+                    </span>
+                  </td>
+                  <td title={exactTime(line.date)}>{relativeTime(line.date)}</td>
+                  <td>{line.summary}</td>
+                  <td className="blame-table__content" title={line.content}>
+                    {line.content}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
-    </div>
+    </ScoreLayout>
   );
 }

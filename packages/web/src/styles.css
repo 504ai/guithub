@@ -496,13 +496,11 @@ select {
 .segmented__option:hover { color: var(--text); }
 .segmented__option--active { background: var(--accent-dim); color: #fff; }
 
-.version-pickers {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.version-pickers .field { margin-bottom: 0; }
-@media (max-width: 700px) { .version-pickers { grid-template-columns: 1fr; } }
+/* From → To in the pinned bar (Compare), and Blame's version picker. */
+.version-pickers { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.picker { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; color: var(--text-dim); }
+.picker select { max-width: 280px; font-size: 14px; padding: 4px 6px; }
+.picker__arrow { color: var(--text-faint); }
 
 /* ---------------------------------------------------------------- blame */
 
@@ -886,3 +884,63 @@ kbd {
   color: var(--text);
   white-space: nowrap;
 }
+
+/* ------------------------------------------------- compare and blame layout */
+
+.score-layout--full .score-main__inner { max-width: none; }
+.score-bar .segmented__option { padding: 5px 12px; font-size: 14px; }
+
+/* Track choice in the pinned bar's second row. */
+.chips-row { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: none;
+  color: var(--text-dim);
+  font-size: 13px;
+  cursor: pointer;
+}
+.chip:hover { color: var(--text); border-color: var(--btn-hover-border); }
+.chip[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chip__count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--text-dim);
+}
+.score-bar .track-summary { padding: 0; margin: 0; border: 0; gap: 10px; }
+.score-bar .track-summary__name { display: none; }
+
+/* Changed-bar list in Compare's rail: a dot in the diff colour, like a PR's file tree. */
+.kind-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; }
+.kind-dot--added, .kind-dot--modified { background: var(--added); }
+.kind-dot--removed { background: var(--removed); }
+.kind-dot--moved { background: var(--moved); }
+.rail-item__kind { color: var(--text-faint); font-weight: 400; font-size: 13px; margin-left: 4px; }
+
+.card--spaced { margin-bottom: 20px; }
+.card--after { margin-top: 16px; }
+.change__details--settings { padding-left: 18px; }
+.panel-title--section { margin-top: 28px; }
+
+.version-row--static { cursor: default; }
+.version-row--static:hover { background: none; }
+.author-chip__dot--large { width: 14px; height: 14px; }
+
+/* The same ramp Blame's age mode paints bars with (Blame.tsx: 0.08 to 0.42). */
+.age-key__ramp {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(to right, rgba(124, 156, 255, 0.08), rgba(124, 156, 255, 0.42));
+  border: 1px solid var(--border);
+}
+.age-key__labels { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--text-faint); }

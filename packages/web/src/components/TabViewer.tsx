@@ -92,7 +92,9 @@ export function TabViewer({
           : alphaTab.StaveProfile.Tab,
         scale: 0.9
       },
-      player: playable ? playerSettings : { enablePlayer: false }
+      // Even with the player off, alphaTab scrolls the page to its cursor once a score
+      // loads; a viewer that can't play has nothing to follow.
+      player: playable ? playerSettings : { enablePlayer: false, scrollMode: alphaTab.ScrollMode.Off }
     });
     applyScoreTheme(api.settings, theme);
     api.updateSettings();

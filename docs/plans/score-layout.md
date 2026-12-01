@@ -1,6 +1,6 @@
 # Pinned controls and a centred score
 
-Status: in progress. Phases 1 and 2 done.
+Status: done. All three phases are in this branch.
 
 ## Goal
 
@@ -70,15 +70,30 @@ Checked in headless Chrome at 1440 and 1280px:
 - the rail's fields and track list show the cursor's bar and track
 - with playback started, the page follows, and the playing row's top sits 16px under the pinned bar
 
-### 3. Compare and blame
+### 3. Compare and blame: done
 
-- Compare: the From/To pickers, the layout toggle and the track tabs move into the pinned bar; a right rail lists the changed bars and jumps to them.
-- Blame: By author / By age becomes the same segmented control as Compare's; a right rail holds the author key and the bar-by-bar table.
+- **Compare:**
+  - The pinned bar holds the From → To pickers (replacing the picker card), Unified/Side by side, the changed-track chips with their bar counts, and the active track's stats.
+  - In unified view, a right rail, "Changed bars in <track>", lists each bar with a dot in its diff colour, like a PR's file tree. Clicking one jumps to its change card.
+  - Side by side drops the rail and the 1100px cap, since two sheets need the whole width.
+- **Blame:**
+  - The version picker and By author / By age (now the same segmented control as Compare's) pin, with track chips on the second row.
+  - The right rail holds Contributors, plus an age key in age mode using the same ramp the bars are painted with.
+  - The Bar by bar table stays under the score. It has five columns, including the bar's content, which don't fit a 320px rail. This is a change from the plan.
+- **The page moved by itself.** Even with the player off, alphaTab scrolls the window to its cursor once a score loads. Blame jumped 336px and Compare 652px on load, and every bar preview on Compare did the same as it rendered on scroll, so jumping to a change overshot. `TabViewer` (when not playable) and `BarStrip` now set `scrollMode: Off`.
+- **Jumping to a change.** The bar previews above the target still grow as they render, so after aiming, the jump follows the target until the list stops resizing (2s at most) and stops at once if the reader scrolls. It lands 16px under the pinned bar. It respects reduced motion.
+
+Checked in headless Chrome at 1440 and 800px (no sideways overflow on any page):
+- neither page moves on load
+- a rail jump to bar 14 lands at the bar's edge
+- side by side fills the width
+- blame's age key matches the bar tints
 
 ## Skipped (not asked for)
 
 - No palette, font or brand changes; no server, core or data changes; no new dependencies.
 - The remaining all-caps panel titles elsewhere are left as they are.
+- Below 1000px the editor's side panel sits under the score. Editing on a phone was never a goal; the bar and toolbar still pin.
 
 ## Risks
 
