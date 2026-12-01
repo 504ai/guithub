@@ -724,3 +724,286 @@ export function setBend(score: Score, pos: NotePosition, semitones: 0 | 1 | 2): 
   setBendOn(note, semitones);
   settle(score);
 }
+
+// ---- Phase 4: song structure and tracks ----
+// Structure ops take a master bar index and apply to every track.
+
+function masterBarAt(score: Score, barIndex: number): alphaTab.model.MasterBar {
+  const mb = Number.isInteger(barIndex) ? score.masterBars[barIndex] : undefined;
+  if (!mb) throw new EditError('That bar no longer exists.');
+  return mb;
+}
+
+function trackAt(score: Score, trackIndex: number): alphaTab.model.Track {
+  const track = Number.isInteger(trackIndex) ? score.tracks[trackIndex] : undefined;
+  if (!track) throw new EditError('That track no longer exists.');
+  return track;
+}
+
+/** The staff whose bars say what key the song is in: the first non-drum one. */
+function keyStaff(score: Score): alphaTab.model.Staff {
+  for (const track of score.tracks) for (const staff of track.staves) if (!staff.isPercussion) return staff;
+  return score.tracks[0]!.staves[0]!;
+}
+
+/** The ratio-0 tempo change on the bar, which is what alphaTex writes as the bar's `\tempo`. */
+function ownTempo(mb: alphaTab.model.MasterBar): alphaTab.model.Automation | undefined {
+  return mb.tempoAutomations.find(a => a.ratioPosition === 0);
+}
+
+/**
+ * Sets the tempo the bar starts at; `null` removes the bar's own tempo so the previous one
+ * carries on. Tempo changes later in the bar are left alone. The first bar always keeps one:
+ * that is the song's tempo (`score.tempo` reads it).
+ */
+export function setTempo(score: Score, barIndex: number, bpm: number | null): void {
+  const mb = masterBarAt(score, barIndex);
+  if (bpm === null) {
+    if (barIndex === 0) throw new EditError('The first bar needs a tempo.');
+    mb.tempoAutomations = mb.tempoAutomations.filter(a => a.ratioPosition !== 0);
+    return;
+  }
+  if (!Number.isInteger(bpm) || bpm < 20 || bpm > 400) {
+    throw new EditError('Tempo must be a whole number from 20 to 400.');
+  }
+  const own = ownTempo(mb);
+  if (own) own.value = bpm;
+  else mb.tempoAutomations.unshift(M.Automation.buildTempoAutomation(false, 0, bpm, 2));
+}
+
+/**
+ * Bars from `barIndex` on that match it by `same`, up to the first one that differs:
+ * a change applies "until the next change", as in Guitar Pro.
+ */
+function runFrom(score: Score, barIndex: number, same: (i: number) => boolean): number[] {
+  const out: number[] = [];
+  for (let i = barIndex; i < score.masterBars.length && same(i); i++) out.push(i);
+  return out;
+}
+
+const DENOMINATORS = [1, 2, 4, 8, 16, 32];
+
+/**
+ * Changes the time signature from this bar up to the next bar that had a different one.
+ * Notes are not moved, so bars can end up too long or short (`barLength` shows that).
+ */
+export function setTimeSignature(score: Score, barIndex: number, numerator: number, denominator: number): void {
+  const mb = masterBarAt(score, barIndex);
+  if (!Number.isInteger(numerator) || numerator < 1 || numerator > 32) {
+    throw new EditError('The top number of a time signature must be from 1 to 32.');
+  }
+  if (!DENOMINATORS.includes(denominator)) {
+    throw new EditError('The bottom number of a time signature must be 1, 2, 4, 8, 16 or 32.');
+  }
+  const num = mb.timeSignatureNumerator;
+  const den = mb.timeSignatureDenominator;
+  if (num === numerator && den === denominator) return;
+  const mbs = score.masterBars;
+  const run = runFrom(score, barIndex, i => mbs[i]!.timeSignatureNumerator === num && mbs[i]!.timeSignatureDenominator === den);
+  for (const i of run) {
+    mbs[i]!.timeSignatureNumerator = numerator;
+    mbs[i]!.timeSignatureDenominator = denominator;
+    mbs[i]!.timeSignatureCommon = false; // the C symbol only fits 4/4
+  }
+}
+
+/**
+ * Changes the key (-7 = 7 flats .. 7 = 7 sharps) from this bar up to the next key change.
+ * The key lives on each staff's bar (`masterBar.keySignature` only reaches the first
+ * track), so every staff of every track is set.
+ */
+export function setKey(score: Score, barIndex: number, key: number): void {
+  masterBarAt(score, barIndex);
+  if (!Number.isInteger(key) || key < -7 || key > 7) {
+    throw new EditError('A key has from 7 flats to 7 sharps.');
+  }
+  const ref = keyStaff(score);
+  const was = ref.bars[barIndex]!.keySignature;
+  for (const i of runFrom(score, barIndex, i => ref.bars[i]!.keySignature === was)) {
+    for (const track of score.tracks) {
+      for (const staff of track.staves) {
+        const bar = staff.bars[i];
+        if (bar) bar.keySignature = key as alphaTab.model.KeySignature;
+      }
+    }
+  }
+}
+
+export const MAX_SECTION_LENGTH = 60;
+
+/** Names the section starting at this bar; empty text or `null` removes it. */
+export function setSection(score: Score, barIndex: number, text: string | null): void {
+  const mb = masterBarAt(score, barIndex);
+  const name = (text ?? '').trim();
+  if (name.length > MAX_SECTION_LENGTH) {
+    throw new EditError(`A section name can be at most ${MAX_SECTION_LENGTH} characters.`);
+  }
+  if (!name) {
+    mb.section = null;
+    return;
+  }
+  if (!mb.section) {
+    mb.section = new M.Section();
+    mb.section.marker = '';
+  }
+  mb.section.text = name;
+}
+
+/**
+ * Repeat signs on the bar. `end` is how many times the repeated part plays: 0 = no repeat
+ * end, otherwise 2 to 16 (alphaTab's `repeatCount`; `isRepeatEnd` is `repeatCount > 0`).
+ */
+export function setRepeat(score: Score, barIndex: number, repeat: { start: boolean; end: number }): void {
+  const mb = masterBarAt(score, barIndex);
+  const end = repeat.end;
+  if (end !== 0 && (!Number.isInteger(end) || end < 2 || end > 16)) {
+    throw new EditError('A repeat plays from 2 to 16 times.');
+  }
+  mb.isRepeatStart = repeat.start === true;
+  mb.repeatCount = end;
+}
+
+export interface BarStructure {
+  /** The tempo the bar starts at, its own or carried over. */
+  tempo: number;
+  /** Whether the bar sets that tempo itself. */
+  ownTempo: boolean;
+  numerator: number;
+  denominator: number;
+  key: number;
+  section: string | null;
+  repeatStart: boolean;
+  /** 0 = no repeat end, else how many times the repeated part plays. */
+  repeatEnd: number;
+}
+
+/** The bar's current values, as the structure ops take them. */
+export function barStructure(score: Score, barIndex: number): BarStructure {
+  const mb = masterBarAt(score, barIndex);
+  let tempo = 120; // alphaTab's default for a song without any tempo
+  // A change later in an earlier bar is still in force at the start of this one.
+  for (let i = 0; i < barIndex; i++) {
+    const autos = score.masterBars[i]!.tempoAutomations;
+    if (autos.length > 0) tempo = autos[autos.length - 1]!.value;
+  }
+  const own = ownTempo(mb);
+  if (own) tempo = own.value;
+  return {
+    tempo,
+    ownTempo: own !== undefined,
+    numerator: mb.timeSignatureNumerator,
+    denominator: mb.timeSignatureDenominator,
+    key: keyStaff(score).bars[barIndex]!.keySignature,
+    section: mb.section ? mb.section.text : null,
+    repeatStart: mb.isRepeatStart,
+    repeatEnd: mb.repeatCount
+  };
+}
+
+export const MAX_TRACK_NAME_LENGTH = 40;
+
+/** Diff matches tracks by name first, so names must be unique (ignoring case). */
+function checkTrackName(score: Score, name: string, except?: alphaTab.model.Track): string {
+  const trimmed = typeof name === 'string' ? name.trim() : '';
+  if (trimmed.length < 1 || trimmed.length > MAX_TRACK_NAME_LENGTH) {
+    throw new EditError(`A track name must be 1 to ${MAX_TRACK_NAME_LENGTH} characters.`);
+  }
+  const lower = trimmed.toLowerCase();
+  if (score.tracks.some(t => t !== except && t.name.trim().toLowerCase() === lower)) {
+    throw new EditError(`There is already a track called "${trimmed}".`);
+  }
+  return trimmed;
+}
+
+function checkMidi(value: number, what: string): void {
+  if (!Number.isInteger(value) || value < 0 || value > 127) throw new EditError(`${what} must be from 0 to 127.`);
+}
+
+/** MIDI notes, highest string first (as in `staff.stringTuning.tunings`). */
+function checkTuning(tuning: number[]): void {
+  if (!Array.isArray(tuning) || tuning.length === 0) throw new EditError('A tuning needs at least one string.');
+  for (const note of tuning) checkMidi(note, 'Each string note');
+}
+
+/** `finish` names a known tuning ("Guitar Dropped D Tuning"), as import does; export writes the name. */
+function tuningOf(notes: number[]): alphaTab.model.Tuning {
+  const tuning = new M.Tuning('', [...notes], false);
+  tuning.finish();
+  return tuning;
+}
+
+const DRUM_CHANNEL = 9;
+
+/**
+ * Appends a tab track of whole-rest bars. Only appending: canonical track files are named
+ * by position, so inserting would rename every later track's file. It plays on the two
+ * lowest MIDI channels no other track uses (never the drum channel).
+ */
+export function addTrack(score: Score, spec: { name: string; tuning: number[]; program: number }): void {
+  const name = checkTrackName(score, spec.name);
+  checkTuning(spec.tuning);
+  checkMidi(spec.program, 'The instrument');
+  const used = new Set(score.tracks.flatMap(t => [t.playbackInfo.primaryChannel, t.playbackInfo.secondaryChannel]));
+  const free = [...Array(16).keys()].filter(c => c !== DRUM_CHANNEL && !used.has(c));
+  if (free.length < 2) throw new EditError('This song has no playback channels left for another track.');
+
+  const track = new M.Track();
+  track.name = name;
+  track.shortName = name;
+  track.playbackInfo.program = spec.program;
+  track.playbackInfo.primaryChannel = free[0]!;
+  track.playbackInfo.secondaryChannel = free[1]!;
+  const staff = new M.Staff();
+  staff.showTablature = true;
+  staff.showStandardNotation = true;
+  staff.stringTuning = tuningOf(spec.tuning);
+  track.addStaff(staff);
+  const ref = keyStaff(score);
+  score.masterBars.forEach((_, i) => {
+    const bar = new M.Bar();
+    bar.keySignature = ref.bars[i]!.keySignature;
+    bar.keySignatureType = ref.bars[i]!.keySignatureType;
+    const voice = new M.Voice();
+    bar.addVoice(voice);
+    voice.addBeat(restLike(undefined, D.Whole));
+    staff.addBar(bar);
+  });
+  score.addTrack(track);
+  refinish(score);
+}
+
+/**
+ * Removes the track. The first track left may not be drums: alphaTex then reads a bar's
+ * `\tempo 140` followed by a quoted drum note as a tempo with a label, so the song would
+ * change on every save.
+ */
+export function removeTrack(score: Score, trackIndex: number): void {
+  trackAt(score, trackIndex);
+  if (score.tracks.length === 1) throw new EditError('A song needs at least one track.');
+  if (score.tracks[trackIndex === 0 ? 1 : 0]!.isPercussion) {
+    throw new EditError("The drum track can't become the first track. Remove the drums first, or keep this track.");
+  }
+  score.tracks.splice(trackIndex, 1);
+  score.tracks.forEach((t, i) => (t.index = i));
+  refinish(score);
+}
+
+/** Retunes the track, same string count only. Frets stay, so the sounding notes change (as in Guitar Pro). */
+export function setTuning(score: Score, trackIndex: number, tuning: number[]): void {
+  const track = trackAt(score, trackIndex);
+  if (track.isPercussion) throw new EditError("Drum tracks don't have a tuning.");
+  checkTuning(tuning);
+  const count = track.staves[0]!.tuning.length;
+  if (tuning.length !== count) throw new EditError(`This track has ${count} strings; the tuning needs ${count} notes.`);
+  for (const staff of track.staves) {
+    if (staff.tuning.length === count) staff.stringTuning = tuningOf(tuning);
+  }
+}
+
+/** Renames the track. alphaTex also stores a short name; it follows the name. */
+export function renameTrack(score: Score, trackIndex: number, name: string): void {
+  const track = trackAt(score, trackIndex);
+  const trimmed = checkTrackName(score, name, track);
+  track.name = trimmed;
+  track.shortName = trimmed;
+}

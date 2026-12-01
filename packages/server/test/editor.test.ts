@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { barFileContent, canonicalizeScore, exportAlphaTex, importAlphaTex } from '@guithub/core';
+import { addTrack, barFileContent, canonicalizeScore, exportAlphaTex, importAlphaTex, removeTrack } from '@guithub/core';
 import { buildApp } from '../src/app.js';
 import { openDatabase, type Db } from '../src/db.js';
 import { createUser, findUserByUsername } from '../src/auth.js';
@@ -207,6 +207,56 @@ describe('editing in the browser', () => {
     const download = await call(alice, 'GET', `/api/songs/${slug}/versions/${v2}/file`);
     expect(download.statusCode).toBe(200);
     expect(download.headers['content-disposition']).toContain('song.atex');
+  });
+
+  it('diffs and blames tracks removed and added in the editor by name', async () => {
+    const alice = await user('alice', true);
+    const bob = await user('bob');
+    await call(alice, 'POST', '/api/bands', { slug: 'cranes', name: 'Cranes' });
+    joinBand('cranes', 'bob', 'member');
+    const slug = await createSong(alice, 'Shuffle', 'cranes');
+    const v1 = (await upload(alice, slug, 'song-a.gp')).body.commit as string;
+    const edit = async (base: string, op: (s: ReturnType<typeof importAlphaTex>) => void) => {
+      const opened = (await call(bob, 'POST', `/api/songs/${slug}/editable`)).json();
+      expect(opened.commit).toBe(base);
+      const score = importAlphaTex(opened.atex as string);
+      op(score);
+      const saved = await call(bob, 'POST', `/api/songs/${slug}/edits`, { baseCommit: base, atex: exportAlphaTex(score) });
+      expect(saved.statusCode).toBe(201);
+      return saved.json().commit as string;
+    };
+    const statuses = async (from: string, to: string) =>
+      ((await call(alice, 'GET', `/api/songs/${slug}/diff?from=${from}&to=${to}`)).json().diff.tracks as Array<{
+        name: string;
+        status: string;
+      }>).map(t => `${t.name}:${t.status}`);
+
+    // Removing the first track renumbers the bass's file; it must still pair, and keep Alice's blame.
+    const v2 = await edit(v1, s => removeTrack(s, 0));
+    expect(await statuses(v1, v2)).toEqual(expect.arrayContaining(['Guitar 1:removed', 'Bass:unchanged']));
+    expect(new Set(await firstTrackBlame(alice, slug, v2))).toEqual(new Set(['Alice']));
+
+    const v3 = await edit(v2, s => addTrack(s, { name: 'Lead', tuning: [64, 59, 55, 50, 45, 40], program: 27 }));
+    expect(await statuses(v2, v3)).toEqual(expect.arrayContaining(['Bass:unchanged', 'Lead:added']));
+  });
+
+  it('refuses an edit that alphaTex reads back differently instead of storing the loss', async () => {
+    const alice = await user('alice', true);
+    const slug = await createSong(alice, 'Drums First');
+    await upload(alice, slug, 'song-b-complex.gp');
+    const opened = (await call(alice, 'POST', `/api/songs/${slug}/editable`)).json();
+    const score = importAlphaTex(opened.atex as string);
+    score.tracks.reverse();
+    score.tracks.forEach((t, i) => (t.index = i));
+    // With drums first, the mid-song `\tempo 140` before a quoted drum note reads back as a
+    // labelled tempo and the note is lost: the server must refuse rather than store that.
+    const lossy = await call(alice, 'POST', `/api/songs/${slug}/edits`, {
+      baseCommit: opened.commit,
+      atex: exportAlphaTex(score)
+    });
+    expect(lossy.statusCode).toBe(400);
+    expect(lossy.json().error).toContain('reads this edit back differently');
+    expect((await call(alice, 'GET', `/api/songs/${slug}`)).json().versions).toHaveLength(1);
   });
 
   it('refuses a save started from an older version, and keeps nothing', async () => {

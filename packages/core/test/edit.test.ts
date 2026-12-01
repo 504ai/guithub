@@ -9,23 +9,34 @@ import {
   MAX_FRET,
   NOTE_EFFECTS,
   addNote,
+  addTrack,
   barLength,
+  barStructure,
   canonicalizeScore,
   copyBar,
   deleteBar,
   deleteBeat,
   deleteNote,
+  diffSongs,
   exportAlphaTex,
   importAlphaTex,
   insertBar,
   insertBeat,
   noteEffects,
   pasteBar,
+  removeTrack,
+  renameTrack,
   setDuration,
   setFret,
   setBend,
+  setKey,
+  setRepeat,
   setRest,
+  setSection,
   setString,
+  setTempo,
+  setTimeSignature,
+  setTuning,
   toggleDot,
   toggleNoteEffect,
   toggleTriplet
@@ -688,5 +699,210 @@ describe('techniques', () => {
     expect(() => toggleNoteEffect(importAlphaTex(SONG_B), at(0, 0, 1, 1), 'ghost')).toThrow(
       "Drum tracks can't be edited yet."
     );
+  });
+});
+
+/** Applies the edit, checks export -> import -> export is a fixed point, and returns the re-import. */
+const applied = (text: string, edit: (s: Score) => void): Score => {
+  const score = importAlphaTex(text);
+  edit(score);
+  stable(score);
+  return importAlphaTex(exportAlphaTex(score));
+};
+const refused = (text: string, edit: (s: Score) => void) =>
+  expect(() => edit(importAlphaTex(text))).toThrow(EditError);
+
+describe('song structure', () => {
+  it('barStructure reads the current values', () => {
+    const score = importAlphaTex(SONG_B);
+    expect(barStructure(score, 0)).toEqual({
+      tempo: 90,
+      ownTempo: true,
+      numerator: 6,
+      denominator: 8,
+      key: 0,
+      section: null,
+      repeatStart: true,
+      repeatEnd: 0
+    });
+    expect(barStructure(score, 1)).toMatchObject({ tempo: 90, ownTempo: false, repeatStart: false, repeatEnd: 2 });
+    expect(barStructure(score, 4)).toMatchObject({ tempo: 140, ownTempo: false, numerator: 4, denominator: 4 });
+    expect(() => barStructure(score, 5)).toThrow(EditError);
+  });
+
+  it('setTempo changes structure only', () => {
+    const before = canonicalizeScore(importAlphaTex(SONG_B));
+    const score = applied(SONG_B, s => setTempo(s, 2, 100));
+    const diff = diffSongs(before, canonicalizeScore(score));
+    expect(diff.structure.length).toBeGreaterThan(0);
+    expect(diff.tracks.every(t => t.status === 'unchanged')).toBe(true);
+    expect(barStructure(score, 2)).toMatchObject({ tempo: 100, ownTempo: true });
+    expect(barStructure(score, 3)).toMatchObject({ tempo: 140, ownTempo: true });
+  });
+
+  it('setTempo replaces and removes a bar tempo', () => {
+    let score = applied(SONG_B, s => setTempo(s, 0, 72));
+    expect(score.tempo).toBe(72);
+    expect(canon(score).structure[0]).toBe('ts=6/8 tempo=72 key=0 repeat-start');
+    score = applied(SONG_B, s => setTempo(s, 3, null));
+    expect(barStructure(score, 3)).toMatchObject({ tempo: 90, ownTempo: false });
+    expect(canon(score).structure[3]).toBe('-');
+  });
+
+  it('setTempo refusals', () => {
+    expect(() => setTempo(importAlphaTex(SONG_B), 0, null)).toThrow('The first bar needs a tempo.');
+    refused(SONG_B, s => setTempo(s, 1, 19));
+    refused(SONG_B, s => setTempo(s, 1, 401));
+    refused(SONG_B, s => setTempo(s, 1, 100.5));
+    refused(SONG_B, s => setTempo(s, 9, 100));
+  });
+
+  it('setTimeSignature applies until the next change', () => {
+    let score = applied(SONG_B, s => setTimeSignature(s, 0, 2, 4));
+    expect([0, 1, 2].map(b => barStructure(score, b).numerator)).toEqual([2, 2, 4]);
+    expect(canon(score).tracks).toEqual(canon(importAlphaTex(SONG_B)).tracks);
+    score = applied(SONG_B, s => setTimeSignature(s, 3, 3, 4));
+    expect([1, 2, 3, 4].map(b => barStructure(score, b).numerator)).toEqual([6, 4, 3, 3]);
+    expect(barStructure(score, 4).denominator).toBe(4);
+  });
+
+  it('setTimeSignature refusals', () => {
+    refused(SONG_B, s => setTimeSignature(s, 0, 0, 4));
+    refused(SONG_B, s => setTimeSignature(s, 0, 33, 4));
+    refused(SONG_B, s => setTimeSignature(s, 0, 3, 3));
+    refused(SONG_B, s => setTimeSignature(s, 9, 3, 4));
+  });
+
+  it('setKey sets every staff until the next change', () => {
+    let score = applied(SONG_A, s => setKey(s, 1, 2));
+    expect(canon(score).structure).toEqual(['ts=4/4 tempo=132 key=0', 'key=2', '-', '-']);
+    expect(canon(score).tracks).toEqual(canon(importAlphaTex(SONG_A)).tracks); // no per-track key markers
+    for (const track of score.tracks) expect(track.staves[0]!.bars.map(b => b.keySignature)).toEqual([0, 2, 2, 2]);
+    score = applied(exportAlphaTex(score), s => setKey(s, 2, -3));
+    expect(score.tracks[1]!.staves[0]!.bars.map(b => b.keySignature)).toEqual([0, 2, -3, -3]);
+    score = applied(exportAlphaTex(score), s => setKey(s, 1, 0));
+    expect(score.tracks[0]!.staves[0]!.bars.map(b => b.keySignature)).toEqual([0, 0, -3, -3]);
+    // drum staves follow too
+    score = applied(SONG_B, s => setKey(s, 0, -1));
+    expect(score.tracks[1]!.staves[0]!.bars.map(b => b.keySignature)).toEqual([-1, -1, -1, -1, -1]);
+  });
+
+  it('setKey refusals', () => {
+    refused(SONG_A, s => setKey(s, 0, 8));
+    refused(SONG_A, s => setKey(s, 0, -8));
+    refused(SONG_A, s => setKey(s, 0, 1.5));
+    refused(SONG_A, s => setKey(s, 4, 1));
+  });
+
+  it('setSection adds, renames and removes a section', () => {
+    let score = applied(SONG_A, s => setSection(s, 1, '  Verse "1"  '));
+    expect(barStructure(score, 1).section).toBe('Verse "1"');
+    score = applied(exportAlphaTex(score), s => setSection(s, 1, 'Chorus'));
+    expect(barStructure(score, 1).section).toBe('Chorus');
+    expect(barStructure(applied(exportAlphaTex(score), s => setSection(s, 1, null)), 1).section).toBeNull();
+    expect(barStructure(applied(exportAlphaTex(score), s => setSection(s, 1, '   ')), 1).section).toBeNull();
+    refused(SONG_A, s => setSection(s, 1, 'x'.repeat(61)));
+  });
+
+  it('setRepeat sets and clears repeat signs', () => {
+    let score = applied(SONG_A, s => {
+      setRepeat(s, 1, { start: true, end: 0 });
+      setRepeat(s, 2, { start: false, end: 3 });
+    });
+    expect(canon(score).structure).toEqual(['ts=4/4 tempo=132 key=0', 'repeat-start', 'repeat-end=3', '-']);
+    score = applied(SONG_B, s => {
+      setRepeat(s, 0, { start: false, end: 0 });
+      setRepeat(s, 1, { start: false, end: 0 });
+    });
+    expect(canon(score).structure.slice(0, 2)).toEqual(['ts=6/8 tempo=90 key=0', '-']);
+    refused(SONG_A, s => setRepeat(s, 1, { start: false, end: 1 }));
+    refused(SONG_A, s => setRepeat(s, 1, { start: false, end: 17 }));
+    refused(SONG_A, s => setRepeat(s, 9, { start: true, end: 0 }));
+  });
+});
+
+describe('tracks', () => {
+  const STANDARD = [64, 59, 55, 50, 45, 40];
+  const lead = { name: ' Lead ', tuning: STANDARD, program: 27 };
+
+  it('addTrack appends one rest track and changes nothing else', () => {
+    const before = canonicalizeScore(importAlphaTex(SONG_A));
+    const score = applied(SONG_A, s => addTrack(s, lead));
+    const diff = diffSongs(before, canonicalizeScore(score));
+    expect(diff.tracks.map(t => [t.name, t.status])).toEqual([
+      ['Guitar 1', 'unchanged'],
+      ['Bass', 'unchanged'],
+      ['Lead', 'added']
+    ]);
+    expect(diff.structure).toEqual([]);
+    const track = score.tracks[2]!;
+    expect(track.staves[0]!.tuning).toEqual(STANDARD);
+    expect(track.playbackInfo.program).toBe(27);
+    expect(canon(score).tracks[2]).toEqual(['v0: 1r', 'v0: 1r', 'v0: 1r', 'v0: 1r']);
+  });
+
+  it('addTrack takes the lowest free channels and the song key', () => {
+    const score = importAlphaTex(SONG_A);
+    setKey(score, 2, 3);
+    addTrack(score, lead);
+    const info = score.tracks[2]!.playbackInfo;
+    expect([info.primaryChannel, info.secondaryChannel]).toEqual([4, 5]);
+    expect(score.tracks[2]!.staves[0]!.bars.map(b => b.keySignature)).toEqual([0, 0, 3, 3]);
+    stable(score);
+    // 16 channels, minus the drum channel and the 4 song-a uses: room for 5 new tracks
+    for (let i = 1; i < 5; i++) addTrack(score, { ...lead, name: `Lead ${i}` });
+    expect(() => addTrack(score, { ...lead, name: 'One too many' })).toThrow(EditError);
+  });
+
+  it('addTrack refusals', () => {
+    expect(() => addTrack(importAlphaTex(SONG_A), { ...lead, name: 'guitar 1' })).toThrow(
+      'There is already a track called "guitar 1".'
+    );
+    refused(SONG_A, s => addTrack(s, { ...lead, name: '  ' }));
+    refused(SONG_A, s => addTrack(s, { ...lead, name: 'x'.repeat(41) }));
+    refused(SONG_A, s => addTrack(s, { ...lead, tuning: [] }));
+    refused(SONG_A, s => addTrack(s, { ...lead, tuning: [128, 60] }));
+    refused(SONG_A, s => addTrack(s, { ...lead, program: 128 }));
+  });
+
+  it('removeTrack removes a track, drums included', () => {
+    let score = applied(SONG_A, s => removeTrack(s, 0));
+    expect(score.tracks.map(t => t.name)).toEqual(['Bass']);
+    expect(canon(score).tracks[0]).toEqual(canon(importAlphaTex(SONG_A)).tracks[1]);
+    score = applied(SONG_B, s => removeTrack(s, 1));
+    expect(score.tracks.map(t => t.name)).toEqual(['Rhythm']);
+  });
+
+  it('removeTrack refuses the last track and leaving drums first', () => {
+    expect(() => removeTrack(importAlphaTex(SONG_B), 0)).toThrow("The drum track can't become the first track.");
+    const one = importAlphaTex(SONG_A);
+    removeTrack(one, 1);
+    expect(() => removeTrack(one, 0)).toThrow('A song needs at least one track.');
+    refused(SONG_A, s => removeTrack(s, 2));
+  });
+
+  it('setTuning retunes and keeps frets', () => {
+    const dropD = [64, 59, 55, 50, 45, 38];
+    const score = applied(SONG_A, s => setTuning(s, 0, dropD));
+    expect(score.tracks[0]!.staves[0]!.tuning).toEqual(dropD);
+    expect(canon(score).tracks).toEqual(canon(importAlphaTex(SONG_A)).tracks);
+  });
+
+  it('setTuning refusals', () => {
+    refused(SONG_A, s => setTuning(s, 0, [64, 59, 55, 50, 45]));
+    refused(SONG_A, s => setTuning(s, 1, [43, 38, 33]));
+    refused(SONG_A, s => setTuning(s, 1, [43, 38, 33, 200]));
+    refused(SONG_A, s => setTuning(s, 5, STANDARD));
+    expect(() => setTuning(importAlphaTex(SONG_B), 1, STANDARD)).toThrow("Drum tracks don't have a tuning.");
+  });
+
+  it('renameTrack renames and keeps names unique', () => {
+    let score = applied(SONG_A, s => renameTrack(s, 0, ' Lead '));
+    expect([score.tracks[0]!.name, score.tracks[0]!.shortName]).toEqual(['Lead', 'Lead']);
+    score = applied(SONG_A, s => renameTrack(s, 0, 'GUITAR 1'));
+    expect(score.tracks[0]!.name).toBe('GUITAR 1');
+    refused(SONG_A, s => renameTrack(s, 0, 'bass'));
+    refused(SONG_A, s => renameTrack(s, 0, ''));
+    refused(SONG_A, s => renameTrack(s, 3, 'Lead'));
   });
 });

@@ -155,6 +155,13 @@ export async function commitVersion(input: CommitVersionInput): Promise<CommitVe
       'GuitHub cannot store this score as editable text (alphaTab could not convert it), so it was not saved.'
     );
   }
+  // The editor only sends alphaTab's own output. If reading it back changes it, alphaTex
+  // misread something (e.g. a tempo before a drum note eats the note): refuse, don't store the loss.
+  if (converted && source === 'edit' && converted.text !== bytes.toString('utf8')) {
+    throw new UploadError(
+      "alphaTab reads this edit back differently from how it was written, so saving it would change other parts of the song. Undo the last change and try it another way."
+    );
+  }
 
   // Canonical text comes from the alphaTex whenever there is one, so an upload and a
   // later edit of the same bars produce identical lines.

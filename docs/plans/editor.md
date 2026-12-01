@@ -242,6 +242,33 @@ diff touches bar 3 only").
    - Not tested: chords, a second voice, the bass track, bends on tied notes; bend shapes
      other than bend-and-hold, and other harmonic types, can't be entered yet.
 4. Song structure and tracks.
+   **Built (2026-11-30, branch `feat/editor`):** `setTempo`, `setTimeSignature`, `setKey`,
+   `setSection`, `setRepeat` (start, and an end played 2-16 times), `barStructure` (what the
+   toolbar shows), `addTrack` (appended; whole-rest bars; the two lowest free MIDI channels,
+   never 9), `removeTrack`, `renameTrack`, `setTuning` (same string count; frets stay, so the
+   pitch changes, as in Guitar Pro). The editor has a "Bar" row (tempo, time, key, section,
+   repeats) and a "Track" row (name, tuning preset, remove, add with a tuning preset).
+   Fields apply on Enter or blur, so typing a tempo is one undo step.
+   - Tempo, time signature and key apply from this bar to the next bar that changes them.
+     Changing the time signature doesn't rewrite bars: over- and underfull bars get the
+     existing warning, but only for the bar under the cursor.
+   - Key is stored per staff in alphaTab; `setKey` sets every staff (setting the master bar
+     only changes the first track).
+   - alphaTex reads a mid-song `\tempo` followed by a quoted drum note as one tempo with a
+     label, and the note is lost; only the first track's bars carry `\tempo`, so this hits
+     songs whose first track is drums. `removeTrack` refuses to leave drums first. Any edit
+     whose alphaTex doesn't read back unchanged is refused, by the editor when it is made
+     and by `POST /edits` (400) on save, so a tempo change on such a song is refused rather
+     than saved with a note missing. An upload whose first track is drums and that has tempo
+     changes may hit the same bug (not checked).
+   - Canonical text leaves out a tempo that repeats the tempo in force (the alphaTex keeps
+     it), so setting bar 1 to a later bar's tempo shows that later bar's tempo as removed.
+   - Diff quirks seen in the browser test: removing one track and adding another in the
+     same save pairs them by position (the diff shows Drums -> Bass as a change, not a
+     removal and an addition); and moving a time signature change by one bar shows in the
+     structure diff as a bar added and a bar removed.
+   - Not done: string-count changes in `setTuning`, capo, instrument choice beyond
+     guitar/bass, reordering tracks, multi-staff tracks, alternate endings and jumps.
 
 Each phase is one PR.
 
