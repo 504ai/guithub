@@ -159,7 +159,7 @@ export function BlamePage() {
           {commit && (
             <TabViewer
               key={`${commit}-${trackPath}`}
-              fileUrl={api.fileUrl(slug, commit)}
+              fileUrl={api.scoreUrl(slug, commit)}
               trackIndex={trackIndex}
               highlights={highlights}
             />

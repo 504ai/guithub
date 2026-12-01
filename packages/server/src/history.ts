@@ -92,13 +92,16 @@ export async function listFilesAt(repoDir: string, commit: string): Promise<stri
 export async function blameTrack(
   repoDir: string,
   commit: string,
-  path: string
+  path: string,
+  /** Format-conversion commits: their bars stay credited to whoever wrote them before. */
+  ignoreRevs: readonly string[] = []
 ): Promise<BlameLine[]> {
   const output = await gitText(repoDir, [
     'blame',
     '--line-porcelain',
     '-M',
     '-C',
+    ...ignoreRevs.flatMap(rev => ['--ignore-rev', rev]),
     commit,
     '--',
     path

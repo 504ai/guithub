@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-GuitHub: version control, diff and blame for guitar tablature, as an invite-only website. Users upload Guitar Pro (and MusicXML/Capella) files; the server stores each upload as a git commit and shows bar-level diffs and blame. No audio playback, no CLI for end users.
+GuitHub: version control, diff and blame for guitar tablature, as an invite-only website. Users upload Guitar Pro (and MusicXML/Capella) files; the server stores each upload as a git commit and shows bar-level diffs and blame. Tabs can be played back and edited in the browser (edits save as new versions). No CLI for end users.
 
 ## Commands
 
@@ -31,6 +31,8 @@ Server tests resolve `@guithub/core` to its TS source via an alias in `packages/
 
 First admin (no HTTP path exists to create one): `npm run create-admin -- --username alice --name "Alice" --email a@example.com` (password from `GUITHUB_ADMIN_PASSWORD`, else generated and printed).
 
+Local testing: use `./data` (the default `GUITHUB_DATA_DIR`, gitignored) — don't point the server at a temp or scratch folder, since those get cleaned up and take the test account with them. `.claude/launch.json` defines `api` (the built server on :8080 with `./data`) and `web` (Vite on :5173) for the Claude desktop app's preview. Rebuild (`npm run build -w @guithub/web`, or the server/core) before restarting it. If `./data` is empty, create a test admin with `create-admin` and keep its password in `data/admin-password.txt`; never print it in chat or commit it.
+
 Remove a member's access: `npm run disable-user -- --username bob` (keeps the account and history, drops all sessions; an admin reset link re-enables it; warns if they were a band's only manager).
 
 Debug scripts in `scripts/` import from `packages/core/dist`, so build core first:
@@ -47,7 +49,8 @@ Server env vars (see `packages/server/src/start.ts`): `GUITHUB_DATA_DIR` (defaul
 - Each song is a bare git repo at `<dataDir>/songs/<id>.git` (`server/src/library.ts`). SQLite (`<dataDir>/guithub.db`, better-sqlite3) holds users, sessions, bands, songs, invites, password resets — not music.
 - **Ownership** (`docs/plans/bands.md`): a song is owned by a user (personal, owner-only) or a band (`bands`, `band_members` with role manager/member/fan). Slugs are unique per owner; URLs are `/:owner/:song` (API `/api/songs/:owner/:slug/...`). Usernames and band slugs share one case-insensitive namespace with a reserved list (`server/src/names.ts`). Every song route goes through `songOr404` → `songAccess` (`server/src/bands.ts`); no access answers 404, and site admins get no song access. A band always keeps at least one manager (`changeBandMember` refuses the last demote/remove/leave with 409). Transfer only rewrites owner columns; repos are keyed by song id.
 - A version commit (`server/src/songs.ts` `commitVersion`) contains:
-  - `original.<ext>` — the uploaded bytes, untouched (downloads are byte-identical)
+  - `original.<ext>` — the uploaded bytes, untouched (downloads are byte-identical); absent on browser edits
+  - `song.atex` — alphaTab's alphaTex rewrite of the score: what the viewer renders and the editor edits, and what canonical text is derived from. Absent on versions stored before the editor and on files alphaTab can't convert (those can't be edited). The first upload or edit on such an old song first writes a "Converted for editing" system commit, recorded in `conversion_commits` so blame passes `--ignore-rev` for it
   - `song.json` — metadata, `version.json` — provenance (filename, sha256, canonical format version)
   - `structure.tab` — one line per bar: time sig, tempo, key, sections, repeats
   - `tracks/NN-<name>.tab` — **one line per bar** of musical content per track
@@ -61,7 +64,7 @@ Server env vars (see `packages/server/src/start.ts`): `GUITHUB_DATA_DIR` (defaul
 
 **`packages/server`** — Fastify 5. `main.ts` only checks the Node version then dynamically imports `start.ts` (so a native-module ABI mismatch fails legibly — keep it that way). `app.ts` holds all `/api/*` routes (zod validation, rate-limited auth endpoints). `start.ts` serves `packages/web/dist` as an SPA; asset-looking paths 404 instead of falling back to `index.html`. Auth: scrypt passwords, cookie sessions; invite and reset tokens are stored only as SHA-256. `db.ts` migrations are an append-only array tracked by `user_version` — never edit an existing entry.
 
-**`packages/web`** — React 18 + react-router + Vite. `TabViewer.tsx` renders with alphaTab and overlays diff/blame highlights using alphaTab's `boundsLookup` per-bar rectangles. Playback is disabled; the Vite config strips the soundfont and audio worklets from the build.
+**`packages/web`** — React 18 + react-router + Vite. `TabViewer.tsx` renders with alphaTab and overlays diff/blame highlights using alphaTab's `boundsLookup` per-bar rectangles. `PlayerBar.tsx` adds alphaTab playback; the soundfont downloads only on the first press of Play. `Editor.tsx` (`/:owner/:song/edit`) applies core edit ops to the version's alphaTex and saves it via `POST /edits` (plan: `docs/plans/editor.md`).
 
 **Tests** use fixtures in `/fixtures` (`.gp` plus matching `.atex` alphaTex sources). Core tests include property tests (fast-check); server API tests build the app against a temp data dir.
 

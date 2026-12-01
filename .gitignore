@@ -9,3 +9,6 @@ packages/web/public/soundfont/
 
 # Deployment secrets (domain, ACME email); .env.example is the template.
 .env
+
+# Per-user Claude Code settings; .claude/launch.json is shared.
+.claude/settings.local.json

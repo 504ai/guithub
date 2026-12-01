@@ -19,6 +19,7 @@ export function SongPage() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [trackIndex, setTrackIndex] = useState<number | null>(null);
+  const [notice, setNotice] = useState('');
   const colorFor = useAuthorColor(versions);
 
   const selected = searchParams.get('v') ?? versions[0]?.commit ?? null;
@@ -105,6 +106,11 @@ export function SongPage() {
             </a>
           )}
           {access === 'manage' && <TransferControl song={song} />}
+          {access !== 'read' && versions.length > 0 && (
+            <Link className="btn" to={`/${slug}/edit`}>
+              Edit
+            </Link>
+          )}
           {access !== 'read' && (
             <button className="btn btn--primary" onClick={() => setUploading(true)}>
               Upload version
@@ -112,6 +118,15 @@ export function SongPage() {
           )}
         </div>
       </div>
+
+      {notice && (
+        <div className="notice" role="status">
+          {notice}{' '}
+          <button type="button" className="btn" onClick={() => setNotice('')}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {versions.length === 0 ? (
         <div className="empty">
@@ -150,8 +165,9 @@ export function SongPage() {
             {selected && (
               <TabViewer
                 key={selected}
-                fileUrl={api.fileUrl(slug, selected)}
+                fileUrl={api.scoreUrl(slug, selected)}
                 trackIndex={trackIndex}
+                playable
               />
             )}
             {metadata && (
@@ -188,7 +204,7 @@ export function SongPage() {
               {versions.map((version, index) => (
                 <button
                   key={version.commit}
-                  className={`version-row ${version.commit === selected ? 'version-row--active' : ''}`}
+                  className={`version-row ${version.commit === selected ? 'version-row--active' : ''} ${version.conversion ? 'version-row--system' : ''}`}
                   onClick={() => selectVersion(version.commit)}
                 >
                   <span
@@ -201,7 +217,8 @@ export function SongPage() {
                   <span className="version-row__main">
                     <span className="version-row__message">{version.message}</span>
                     <span className="version-row__meta">
-                      {version.authorName} · {relativeTime(version.date)}
+                      {version.conversion ? 'Converted for editing (GuitHub)' : version.authorName} ·{' '}
+                      {relativeTime(version.date)}
                       {index === 0 && ' · latest'}
                     </span>
                   </span>
@@ -219,8 +236,9 @@ export function SongPage() {
         <UploadModal
           slug={slug}
           onClose={() => setUploading(false)}
-          onUploaded={commit => {
+          onUploaded={(commit, uploadNotice) => {
             setUploading(false);
+            setNotice(uploadNotice);
             setSearchParams({});
             void load().then(() => selectVersion(commit));
           }}
@@ -285,7 +303,7 @@ function UploadModal({
 }: {
   slug: string;
   onClose: () => void;
-  onUploaded: (commit: string) => void;
+  onUploaded: (commit: string, notice: string) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [message, setMessage] = useState('');
@@ -300,7 +318,14 @@ function UploadModal({
     setError('');
     try {
       const result = await api.uploadVersion(slug, file, message);
-      onUploaded(result.commit);
+      onUploaded(
+        result.commit,
+        !result.editable
+          ? "Saved. This version can't be edited in the browser: alphaTab can't convert it to its editable form."
+          : result.soundChanged
+            ? 'Saved. Heads up: the copy GuitHub shows, plays and edits sounds slightly different from your file in places. Download still gives you your exact file.'
+            : ''
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Upload failed.');
       setBusy(false);

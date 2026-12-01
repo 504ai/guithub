@@ -3,6 +3,9 @@ import * as alphaTab from '@coderline/alphatab';
 import {
   canonicalizeScore,
   barFileContent,
+  importAlphaTex,
+  soundsSame,
+  toAlphaTex,
   parseTrackFile,
   STRUCTURE_PATH,
   type CanonicalSong,
@@ -23,6 +26,13 @@ import { listFilesAt, readFileAt, readTextAt } from './history.js';
 export const MAIN_REF = 'refs/heads/main';
 export const SONG_JSON = 'song.json';
 export const VERSION_JSON = 'version.json';
+/** The editable alphaTex form of a version. Absent on versions stored before the editor. */
+export const ATEX_PATH = 'song.atex';
+
+/** Author of the commits that convert an old song for editing. Display only: the DB says which commits they are. */
+export const CONVERSION_AUTHOR = { name: 'GuitHub', email: 'conversion@guithub.invalid' } as const;
+
+export type VersionSource = 'upload' | 'edit' | 'conversion';
 
 /** Formats alphaTab can import. Anything else is rejected before it reaches storage. */
 export const ACCEPTED_EXTENSIONS = [
@@ -59,6 +69,12 @@ export interface VersionProvenance {
   readonly originalSha256: string;
   readonly uploadedAt: string;
   readonly canonicalFormat: number;
+  /** Absent on versions stored before the editor existed (all uploads). */
+  readonly source?: VersionSource;
+  /** For an edit: the version the editor started from. */
+  readonly baseCommit?: string;
+  /** Whether the stored alphaTex plays differently from the uploaded file. */
+  readonly soundChanged?: boolean;
 }
 
 export interface CommitVersionInput {
@@ -68,13 +84,20 @@ export interface CommitVersionInput {
   readonly message: string;
   readonly author: CommitIdentity;
   readonly when?: Date;
+  readonly source?: VersionSource;
+  /** Refuse with 409 unless the song's tip is still this commit (edits started from it). */
+  readonly expectedParent?: string;
 }
 
 export interface CommitVersionResult {
   readonly commit: string;
   readonly canonical: CanonicalSong;
   readonly metadata: SongMetadata;
-  readonly originalPath: string;
+  /** Null for an edit, which has no uploaded file. */
+  readonly originalPath: string | null;
+  /** False when alphaTab cannot write this score as alphaTex, so it cannot be edited. */
+  readonly editable: boolean;
+  readonly soundChanged: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -88,12 +111,13 @@ export function extensionOf(filename: string): string {
 
 export function parseScore(bytes: Buffer, filename: string): alphaTab.model.Score {
   const extension = extensionOf(filename);
-  if (!(ACCEPTED_EXTENSIONS as readonly string[]).includes(extension)) {
+  if (extension !== '.atex' && !(ACCEPTED_EXTENSIONS as readonly string[]).includes(extension)) {
     throw new UploadError(
       `Unsupported file type "${extension || filename}". Accepted formats: ${ACCEPTED_EXTENSIONS.join(', ')}.`
     );
   }
   try {
+    if (extension === '.atex') return importAlphaTex(bytes.toString('utf8'));
     return alphaTab.importer.ScoreLoader.loadScoreFromBytes(new Uint8Array(bytes));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -119,33 +143,71 @@ export function parseScore(bytes: Buffer, filename: string): alphaTab.model.Scor
 export async function commitVersion(input: CommitVersionInput): Promise<CommitVersionResult> {
   const { repoDir, bytes, filename, message, author } = input;
   const when = input.when ?? new Date();
+  const source = input.source ?? 'upload';
+  const isAlphaTex = extensionOf(filename) === '.atex';
 
   const score = parseScore(bytes, filename);
-  const canonical = canonicalizeScore(score);
+  // The stored alphaTex is alphaTab's own rewrite of the score, never the client's text,
+  // so the editor (which round-trips through the same exporter) and history agree.
+  const converted = toAlphaTex(score);
+  if (!converted && source !== 'upload') {
+    throw new UploadError(
+      'GuitHub cannot store this score as editable text (alphaTab could not convert it), so it was not saved.'
+    );
+  }
+  // The editor only sends alphaTab's own output. If reading it back changes it, alphaTex
+  // misread something (e.g. a tempo before a drum note eats the note): refuse, don't store the loss.
+  if (converted && source === 'edit' && converted.text !== bytes.toString('utf8')) {
+    throw new UploadError(
+      "alphaTab reads this edit back differently from how it was written, so saving it would change other parts of the song. Undo the last change and try it another way."
+    );
+  }
 
-  const verification = canonicalizeScore(parseScore(bytes, filename));
-  assertIdentical(canonical, verification);
+  // Canonical text comes from the alphaTex whenever there is one, so an upload and a
+  // later edit of the same bars produce identical lines.
+  const canonical = canonicalizeScore(converted ? converted.score : score);
+  if (converted) {
+    assertIdentical(canonical, canonicalizeScore(importAlphaTex(converted.text)));
+    // A second export must change nothing, or every save would add stray changed bars.
+    const again = toAlphaTex(converted.score);
+    if (!again) throw new UploadError('Refusing to store this score: alphaTab could not re-read its own output. This is a bug in GuitHub.');
+    assertIdentical(canonical, canonicalizeScore(again.score));
+  } else {
+    assertIdentical(canonical, canonicalizeScore(parseScore(bytes, filename)));
+  }
 
-  const originalPath = `original${extensionOf(filename)}`;
+  const soundChanged = converted !== null && !isAlphaTex && !soundsSame(score, converted.score);
+  const originalPath = isAlphaTex && source === 'edit' ? null : `original${extensionOf(filename)}`;
   const provenance: VersionProvenance = {
     originalFilename: filename,
     originalBytes: bytes.length,
     originalSha256: createHash('sha256').update(bytes).digest('hex'),
     uploadedAt: when.toISOString(),
-    canonicalFormat: JSON.parse(canonical.songJson).tabvc as number
+    canonicalFormat: JSON.parse(canonical.songJson).tabvc as number,
+    source,
+    ...(source === 'edit' && input.expectedParent ? { baseCommit: input.expectedParent } : {}),
+    ...(soundChanged ? { soundChanged } : {})
   };
 
   const files = new Map<string, Buffer>();
   files.set(SONG_JSON, Buffer.from(canonical.songJson, 'utf8'));
-  files.set(VERSION_JSON, Buffer.from(`${JSON.stringify(provenance, null, 2)}\n`, 'utf8'));
+  files.set(VERSION_JSON, Buffer.from(`${JSON.stringify(provenance, null, 2)}
+`, 'utf8'));
   files.set(STRUCTURE_PATH, Buffer.from(barFileContent(canonical.structure), 'utf8'));
-  files.set(originalPath, bytes);
+  if (originalPath) files.set(originalPath, bytes);
+  if (converted) files.set(ATEX_PATH, Buffer.from(converted.text, 'utf8'));
   for (const track of canonical.tracks) {
     files.set(track.path, Buffer.from(barFileContent(track.lines), 'utf8'));
   }
 
   const treeHash = await buildTree(repoDir, files);
   const parent = await resolveRef(repoDir, MAIN_REF);
+  if (input.expectedParent !== undefined && parent !== input.expectedParent) {
+    throw new UploadError(
+      'This song has a newer version than the one you started editing, so your edits were not saved.',
+      409
+    );
+  }
 
   const commitMessage = message.trim().length > 0 ? message.trim() : 'Updated tab';
   const commit = await commitTree(
@@ -175,7 +237,9 @@ export async function commitVersion(input: CommitVersionInput): Promise<CommitVe
     commit,
     canonical,
     metadata: JSON.parse(canonical.songJson) as SongMetadata,
-    originalPath
+    originalPath,
+    editable: converted !== null,
+    soundChanged
   };
 }
 
@@ -275,14 +339,22 @@ export async function readProvenanceAt(
   return text === null ? null : (JSON.parse(text) as VersionProvenance);
 }
 
-/** Returns the exact bytes that were uploaded for this version, and their filename. */
+export async function readAlphaTexAt(repoDir: string, commit: string): Promise<string | null> {
+  return readTextAt(repoDir, commit, ATEX_PATH);
+}
+
+/**
+ * The exact bytes that were uploaded for this version, and their filename. An edit has
+ * no upload, so its alphaTex is the file.
+ */
 export async function readOriginalAt(
   repoDir: string,
   commit: string
 ): Promise<{ bytes: Buffer; filename: string } | null> {
   const provenance = await readProvenanceAt(repoDir, commit);
   const files = await listFilesAt(repoDir, commit);
-  const originalPath = files.find(path => path.startsWith('original.'));
+  const originalPath =
+    files.find(path => path.startsWith('original.')) ?? files.find(path => path === ATEX_PATH);
   if (!originalPath) return null;
   const bytes = await readFileAt(repoDir, commit, originalPath);
   if (!bytes) return null;

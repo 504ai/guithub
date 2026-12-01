@@ -91,7 +91,7 @@ export function ComparePage() {
     setAfterData(null);
     const grab = async (commit: string, set: (b: ArrayBuffer) => void) => {
       if (!commit) return;
-      const response = await fetch(api.fileUrl(slug, commit), { credentials: 'same-origin' });
+      const response = await fetch(api.scoreUrl(slug, commit), { credentials: 'same-origin' });
       if (!response.ok) return;
       const buffer = await response.arrayBuffer();
       if (!cancelled) set(buffer);
@@ -273,7 +273,7 @@ export function ComparePage() {
                   {to && (
                     <TabViewer
                       key={`after-${to}-${track.name}`}
-                      fileUrl={api.fileUrl(slug, to)}
+                      fileUrl={api.scoreUrl(slug, to)}
                       trackIndex={afterTrackIndex}
                       highlights={afterHighlights}
                       onBarClick={bar => scrollToBar(bar + 1)}
@@ -287,7 +287,7 @@ export function ComparePage() {
                     {from && (
                       <TabViewer
                         key={`split-before-${from}-${track.name}`}
-                        fileUrl={api.fileUrl(slug, from)}
+                        fileUrl={api.scoreUrl(slug, from)}
                         trackIndex={beforeTrackIndex}
                         highlights={beforeHighlights}
                       />
@@ -298,7 +298,7 @@ export function ComparePage() {
                     {to && (
                       <TabViewer
                         key={`split-after-${to}-${track.name}`}
-                        fileUrl={api.fileUrl(slug, to)}
+                        fileUrl={api.scoreUrl(slug, to)}
                         trackIndex={afterTrackIndex}
                         highlights={afterHighlights}
                       />

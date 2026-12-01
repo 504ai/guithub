@@ -185,10 +185,31 @@ export const api = {
       `/api/songs/${songPath(slug)}/blame/${commit}?path=${encodeURIComponent(path)}`
     ),
 
+  /** The uploaded file (or, for an edit, its alphaTex), for download. */
   fileUrl: (slug: string, commit: string) =>
     `/api/songs/${songPath(slug)}/versions/${commit}/file`,
 
-  async uploadVersion(slug: string, file: File, message: string): Promise<{ commit: string }> {
+  /** What to render: the version's alphaTex when it has one, so overlays match diff and blame. */
+  scoreUrl: (slug: string, commit: string) =>
+    `/api/songs/${songPath(slug)}/versions/${commit}/score`,
+
+  /** Starts an edit; converts an old song first. 422 when the song can't be edited. */
+  openEditor: (slug: string) =>
+    request<{ commit: string; atex: string }>(`/api/songs/${songPath(slug)}/editable`, {
+      method: 'POST'
+    }),
+
+  saveEdit: (slug: string, baseCommit: string, atex: string, message: string) =>
+    request<{ commit: string }>(
+      `/api/songs/${songPath(slug)}/edits`,
+      json({ baseCommit, atex, message })
+    ),
+
+  async uploadVersion(
+    slug: string,
+    file: File,
+    message: string
+  ): Promise<{ commit: string; editable: boolean; soundChanged: boolean }> {
     const form = new FormData();
     form.append('message', message);
     form.append('file', file);
@@ -207,6 +228,6 @@ export const api = {
       }
       throw new ApiError(message, response.status);
     }
-    return (await response.json()) as { commit: string };
+    return (await response.json()) as { commit: string; editable: boolean; soundChanged: boolean };
   }
 };
