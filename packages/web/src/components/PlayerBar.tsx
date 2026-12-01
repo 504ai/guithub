@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Tool } from './Tool.js';
+import { StickyOffsetContext } from './ScoreLayout.js';
 import * as alphaTab from '@coderline/alphatab';
 
 const SOUNDFONT_URL = `${import.meta.env.BASE_URL}soundfont/sonivox.sf2`;
@@ -11,11 +12,34 @@ const SOUNDFONT_URL = `${import.meta.env.BASE_URL}soundfont/sonivox.sf2`;
 export const playerSettings = {
   enablePlayer: true,
   enableCursor: true,
-  enableUserInteraction: false,
-  // Following playback puts the playing row this far below the window top, clear of the
-  // sticky top bar (~57 px) with room to spare. shortcut: fixed, assumes the bar doesn't wrap.
-  scrollOffsetY: -100
+  enableUserInteraction: false
 } as const;
+
+/**
+ * How the page follows playback. alphaTab scrolls to its cursor whenever it moves,
+ * including when a score loads, which would yank the page past the song's title on
+ * every visit, so following is on only while playing. The offset keeps the playing row
+ * clear of the pinned bar, whose height changes as it wraps.
+ */
+export function usePlaybackScroll(api: alphaTab.AlphaTabApi | null): void {
+  const pinned = useContext(StickyOffsetContext);
+
+  useEffect(() => {
+    if (!api) return;
+    api.settings.player.scrollOffsetY = -(pinned + 16);
+    api.updateSettings();
+  }, [api, pinned]);
+
+  useEffect(() => {
+    if (!api) return;
+    const follow = (on: boolean): void => {
+      api.settings.player.scrollMode = on ? alphaTab.ScrollMode.Continuous : alphaTab.ScrollMode.Off;
+      api.updateSettings();
+    };
+    follow(false);
+    return api.playerStateChanged.on(e => follow(e.state === alphaTab.synth.PlayerState.Playing));
+  }, [api]);
+}
 
 const SPEEDS = [0.5, 0.75, 1, 1.25] as const;
 

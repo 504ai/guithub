@@ -123,9 +123,6 @@ button, input, select, textarea { font: inherit; }
   padding: 12px 24px;
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 20;
 }
 
 .topbar__brand {
@@ -307,6 +304,9 @@ select {
   padding: 8px;
 }
 .tab-viewer__mount { position: relative; }
+/* alphaTab's cursor layers carry their own z-index; isolating the sheet keeps them
+   under the pinned bar instead of drawn over it. */
+.tab-viewer__surface { isolation: isolate; }
 /* Clicking around the score shouldn't select its text. */
 .tab-viewer__surface { user-select: none; -webkit-user-select: none; }
 .tab-viewer__overlays { position: absolute; inset: 8px; pointer-events: none; }
@@ -582,3 +582,213 @@ select {
 .btn--icon.music { font-size: 20px; padding: 0 8px; }
 .editor__sep { width: 1px; align-self: stretch; background: var(--border, currentColor); opacity: 0.4; margin: 0 4px; }
 .editor__section-mark { border: 1.5px solid currentColor; border-radius: 2px; padding: 0 4px; font-weight: 600; font-size: 13px; }
+
+/* ---------------------------------------------------------- score layout */
+
+/*
+ * Score pages (components/ScoreLayout.tsx), laid out like a file on GitHub: the
+ * title scrolls away, the bar below it pins, and the rails pin beside the score with
+ * their own scrollbars. --sticky-h is the bar's measured height.
+ */
+.score-layout { --sticky-h: 0px; padding: 0 24px 48px; }
+
+.score-head { padding: 24px 0 14px; }
+.score-head h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; line-height: 1.25; }
+.score-head p { margin: 4px 0 0; color: var(--text-dim); }
+
+.score-sentinel { height: 1px; margin-bottom: -1px; }
+
+.score-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin: 0 -24px 20px;
+  padding: 10px 24px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  transition: box-shadow 0.15s;
+}
+.score-bar[data-stuck] {
+  border-top-color: transparent;
+  box-shadow: 0 6px 16px -10px rgba(0, 0, 0, 0.45);
+}
+.score-bar__row { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+
+/* The compact title takes no room until the real one has scrolled away. */
+.score-bar__title {
+  font-weight: 600;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 0;
+  opacity: 0;
+  transition: max-width 0.2s ease, opacity 0.2s ease;
+}
+.score-bar[data-stuck] .score-bar__title { max-width: 32ch; opacity: 1; }
+
+.score-bar__controls { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.score-bar__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.score-bar__toolbar { margin-top: 8px; }
+.score-bar .player-bar { margin: 0; flex-wrap: nowrap; }
+.score-bar .btn { padding: 5px 12px; font-size: 14px; }
+.score-bar .btn--icon { padding: 3px 8px; }
+.score-bar select { padding: 4px 6px; font-size: 14px; }
+
+.score-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+.score-grid--left { grid-template-columns: 220px minmax(0, 1fr); }
+.score-grid--right { grid-template-columns: minmax(0, 1fr) 320px; }
+.score-grid--left.score-grid--right { grid-template-columns: 220px minmax(0, 1fr) 320px; }
+
+.score-main { min-width: 0; }
+/* Centred: alphaTab fills the width it is given, so centring the column centres the sheet. */
+.score-main__inner { max-width: 1100px; margin-inline: auto; }
+
+.score-rail {
+  position: sticky;
+  top: calc(var(--sticky-h) + 4px);
+  max-height: calc(100vh - var(--sticky-h) - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-bottom: 16px;
+}
+
+.rail-section + .rail-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.rail__title { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+
+.rail-list { display: flex; flex-direction: column; gap: 2px; }
+.rail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+.rail-item:hover { background: var(--bg-input); }
+.rail-item--static { cursor: default; }
+.rail-item--static:hover { background: none; }
+/* GitHub marks the open file with a bar at the left edge; the same for the chosen track. */
+.rail-item--active { background: var(--bg-input); }
+.rail-item--active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.rail-item__name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-item__meta { font-size: 12px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.score-rail .version-row { padding: 8px; }
+
+/* Below this the score needs the room more than the tracks need a column: the left rail
+   becomes a row of chips above the score. */
+@media (max-width: 1279px) {
+  .score-grid--left { grid-template-columns: minmax(0, 1fr); }
+  .score-grid--left.score-grid--right { grid-template-columns: minmax(0, 1fr) 300px; }
+  .score-rail--left {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    padding-bottom: 0;
+    grid-column: 1;
+  }
+  .score-rail--left .rail__title { display: none; }
+  .score-rail--left .rail-list { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .score-rail--left .rail-item { width: auto; border: 1px solid var(--border); }
+  .score-rail--left .rail-item--active { border-color: var(--accent-dim); }
+  .score-rail--left .rail-item--active::before { display: none; }
+  .score-rail--left .rail-item__meta { display: none; }
+  .score-grid--left .score-main { grid-column: 1; }
+  .score-grid--left.score-grid--right .score-rail--right { grid-column: 2; grid-row: 1 / span 2; }
+}
+
+/* Narrow screens: one column. Only the bar stays pinned; the rails follow the score. */
+@media (max-width: 999px) {
+  .score-layout { padding: 0 14px 32px; }
+  .score-bar { margin: 0 -14px 16px; padding: 8px 14px; }
+  .score-grid--left.score-grid--right,
+  .score-grid--right { grid-template-columns: minmax(0, 1fr); }
+  .score-grid--left.score-grid--right .score-rail--right { grid-column: 1; grid-row: auto; }
+  .score-rail { position: static; max-height: none; overflow: visible; }
+  .score-bar__row { flex-wrap: wrap; }
+  .score-bar__actions { margin-left: 0; justify-content: flex-start; }
+}
+
+/* ---------------------------------------------------------------- menu */
+
+.menu { position: relative; }
+.menu > summary { list-style: none; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu__panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  min-width: 240px;
+  padding: 6px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.5);
+}
+.menu__item {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 14px;
+}
+.menu__item:hover { background: var(--bg-input); text-decoration: none; }
+.menu__form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.menu__form:first-child { border-top: 0; margin-top: 0; }
+.menu__label, .menu__error { grid-column: 1 / -1; font-size: 13px; }
+.menu__label { color: var(--text-dim); }
+.menu__error { color: var(--banner-error-text); }
+
+/* ------------------------------------------------------ focus and motion */
+
+.btn:focus-visible,
+.tab:focus-visible,
+.segmented__option:focus-visible,
+.version-row:focus-visible,
+.rail-item:focus-visible,
+.menu__item:focus-visible,
+.song-card:focus-visible,
+.bar-highlight:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.tab-viewer__surface:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  .song-card, .song-card:hover { transform: none; transition: none; }
+  .score-bar, .score-bar__title { transition: none; }
+}

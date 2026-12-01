@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import { applyScoreTheme, useTheme } from '../theme.js';
-import { PlayerBar, playerSettings } from './PlayerBar.js';
+import { PlayerBar, playerSettings, usePlaybackScroll } from './PlayerBar.js';
 
 /** How one bar should be marked up in the rendered score. */
 export interface BarHighlight {
@@ -23,6 +23,12 @@ export interface TabViewerProps {
   readonly showNotation?: boolean;
   /** Shows play controls. The soundfont downloads on the first press of Play. */
   readonly playable?: boolean;
+  /**
+   * Takes over the play controls: the viewer reports its alphaTab instance once the
+   * score is ready (null before and after) and doesn't draw its own, so the page can put
+   * them in its pinned bar.
+   */
+  readonly onPlayerApi?: (api: alphaTab.AlphaTabApi | null) => void;
 }
 
 interface Overlay {
@@ -46,7 +52,8 @@ export function TabViewer({
   highlights,
   onBarClick,
   showNotation = true,
-  playable = false
+  playable = false,
+  onPlayerApi
 }: TabViewerProps) {
   const { theme } = useTheme();
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -55,6 +62,14 @@ export function TabViewer({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState('');
   const [playerApi, setPlayerApi] = useState<alphaTab.AlphaTabApi | null>(null);
+  usePlaybackScroll(playerApi);
+
+  const ready = status === 'ready' ? playerApi : null;
+  useEffect(() => {
+    if (!onPlayerApi) return;
+    onPlayerApi(ready);
+    return () => onPlayerApi(null);
+  }, [onPlayerApi, ready]);
 
   // One alphaTab instance per mounted viewer, torn down on unmount.
   useEffect(() => {
@@ -165,7 +180,7 @@ export function TabViewer({
 
   return (
     <div className="tab-viewer">
-      {playable && status === 'ready' && <PlayerBar api={playerApi} />}
+      {playable && !onPlayerApi && status === 'ready' && <PlayerBar api={playerApi} />}
       {status === 'loading' && <p className="tab-viewer__status">Rendering…</p>}
       {status === 'error' && (
         <p className="tab-viewer__status tab-viewer__status--error">{errorMessage}</p>
