@@ -136,7 +136,6 @@ button, input, select, textarea { font: inherit; }
 .topbar__user { color: var(--text-dim); font-size: 14px; }
 
 .container { width: 100%; max-width: 1200px; margin: 0 auto; padding: 24px; }
-.container--wide { max-width: 1600px; }
 
 .page-header {
   display: flex;
@@ -397,18 +396,6 @@ select {
 .stat--modified { color: var(--modified); }
 .stat--moved { color: var(--moved); }
 
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
-.tab {
-  padding: 8px 14px;
-  border: 0;
-  background: none;
-  color: var(--text-dim);
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-}
-.tab:hover { color: var(--text); }
-.tab--active { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
 
 .mono { font-family: var(--mono); font-size: 12.5px; }
 .bar-line {
@@ -770,7 +757,6 @@ select {
 /* ------------------------------------------------------ focus and motion */
 
 .btn:focus-visible,
-.tab:focus-visible,
 .segmented__option:focus-visible,
 .version-row:focus-visible,
 .rail-item:focus-visible,
