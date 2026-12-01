@@ -564,3 +564,4 @@ select {
 .editor__status { color: var(--text-dim); font-size: 14px; margin: 0 0 8px; }
 .editor__cursor { position: absolute; border: 2px solid var(--accent); border-radius: 3px; pointer-events: none; }
 .editor .tab-viewer__surface:focus { outline: none; }
+.editor__toolbar .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }

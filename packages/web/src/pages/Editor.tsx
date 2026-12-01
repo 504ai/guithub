@@ -9,6 +9,19 @@ import {
   importAlphaTex,
   setFret,
   setRest,
+  DURATIONS,
+  barLength,
+  copyBar,
+  deleteBar,
+  deleteBeat,
+  durationName,
+  insertBar,
+  insertBeat,
+  pasteBar,
+  setDuration,
+  toggleDot,
+  toggleTriplet,
+  type BarClip,
   setString,
   type NotePosition
 } from '@guithub/core';
@@ -20,6 +33,7 @@ type Cursor = NotePosition;
 type Op = (score: alphaTab.model.Score) => void;
 
 const RENDER_DELAY_MS = 150;
+const CLIP_KEY = 'guithub-bar-clip';
 const SECOND_DIGIT_MS = 500;
 
 /** Finds the beat a cursor points at, or null when the score has no such beat. */
@@ -235,10 +249,65 @@ export function EditorPage() {
   const undo = () => setHistory(h => ({ ...h, index: Math.max(0, h.index - 1) }));
   const redo = () => setHistory(h => ({ ...h, index: Math.min(h.texts.length - 1, h.index + 1) }));
 
+  const beatHere = score ? beatAt(score, cursor) : null;
+  const barCount = score?.masterBars.length ?? 0;
+  const barPos = { track: cursor.track, staff: cursor.staff, bar: cursor.bar };
+
+  const changeDuration = (duration: number) =>
+    apply(s => setDuration(s, cursor, duration), `Made it a ${durationName(duration)}`);
+  const addBeat = () => {
+    if (apply(s => insertBeat(s, cursor), 'Added a rest after this beat')) {
+      setCursor(c => ({ ...c, beat: c.beat + 1 }));
+    }
+  };
+  const removeBeat = () => {
+    if (apply(s => deleteBeat(s, cursor), 'Deleted beat')) {
+      setCursor(c => ({ ...c, beat: Math.max(0, c.beat - 1) }));
+    }
+  };
+  const addBar = (after: boolean) => {
+    const at = cursor.bar + (after ? 1 : 0);
+    if (apply(s => insertBar(s, at), `Inserted bar ${at + 1}`)) {
+      setCursor(c => ({ ...c, bar: at, beat: 0 }));
+    }
+  };
+  const removeBar = () => {
+    if (apply(s => deleteBar(s, cursor.bar), `Deleted bar ${cursor.bar + 1}`)) {
+      setCursor(c => ({ ...c, bar: Math.max(0, Math.min(c.bar, barCount - 2)), beat: 0 }));
+    }
+  };
+  const copy = () => {
+    if (!score) return;
+    try {
+      sessionStorage.setItem(CLIP_KEY, JSON.stringify(copyBar(score, barPos)));
+      setStatus(`Copied bar ${cursor.bar + 1}`);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not copy that bar.');
+    }
+  };
+  const paste = () => {
+    const raw = sessionStorage.getItem(CLIP_KEY);
+    if (!raw) return setStatus('Copy a bar first.');
+    const clip = JSON.parse(raw) as BarClip;
+    apply(s => pasteBar(s, barPos, clip), `Pasted into bar ${cursor.bar + 1}`);
+  };
+
+  const fill = score ? barLength(score, barPos) : null;
+  const fillWarning =
+    fill && fill.actual !== fill.expected
+      ? ` · bar is ${fill.actual > fill.expected ? 'too long' : 'too short'} for its time signature`
+      : '';
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if ((event.target as HTMLElement).closest('input, textarea, select')) return;
     const mod = event.ctrlKey || event.metaKey;
     const strings = score ? stringCount(score, cursor) : 6;
+    // Alt+1..7: whole note down to 64th. Checked before frets, which are plain digits.
+    if (event.altKey && /^[1-7]$/.test(event.key)) {
+      event.preventDefault();
+      changeDuration(DURATIONS[Number(event.key) - 1]!);
+      return;
+    }
     if (/^\d$/.test(event.key) && !mod) {
       event.preventDefault();
       const d = digits.current;
@@ -283,8 +352,26 @@ export function EditorPage() {
         case event.key === 'ArrowDown':
           setCursor(c => ({ ...c, string: Math.max(1, c.string - 1) }));
           return true;
+        case (event.key === 'Delete' || event.key === 'Backspace') && mod:
+          removeBeat();
+          return true;
         case event.key === 'Delete' || event.key === 'Backspace':
           apply(s => deleteNote(s, cursor), 'Deleted note');
+          return true;
+        case event.key === '.':
+          apply(s => toggleDot(s, cursor), 'Toggled dot');
+          return true;
+        case event.key.toLowerCase() === 't' && !mod:
+          apply(s => toggleTriplet(s, cursor), 'Toggled triplet');
+          return true;
+        case event.key === 'Insert' || (event.key.toLowerCase() === 'i' && !mod):
+          addBeat();
+          return true;
+        case mod && event.key.toLowerCase() === 'c' && !window.getSelection()?.toString():
+          copy();
+          return true;
+        case mod && event.key.toLowerCase() === 'v':
+          paste();
           return true;
         case event.key.toLowerCase() === 'r' && !mod:
           apply(s => setRest(s, cursor), 'Made a rest');
@@ -437,11 +524,69 @@ export function EditorPage() {
         <span className="editor__position" aria-live="polite">
           Bar {cursor.bar + 1} · beat {cursor.beat + 1} · string {shown(cursor.string)}
           {here ? ` · fret ${here.fret}` : ' · empty'}
+          {fillWarning}
         </span>
+      </div>
+      <div className="editor__toolbar" role="toolbar" aria-label="Rhythm and bars">
+        <label className="player-bar__field">
+          Length
+          <select
+            value={beatHere?.duration ?? ''}
+            onChange={event => changeDuration(Number(event.target.value))}
+            disabled={!beatHere}
+          >
+            {DURATIONS.map((d, i) => (
+              <option key={d} value={d}>
+                {durationName(d)} (Alt+{i + 1})
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={(beatHere?.dots ?? 0) > 0}
+          onClick={() => apply(s => toggleDot(s, cursor), 'Toggled dot')}
+          title="."
+        >
+          Dotted
+        </button>
+        <button
+          type="button"
+          className="btn"
+          aria-pressed={beatHere?.tupletNumerator === 3}
+          onClick={() => apply(s => toggleTriplet(s, cursor), 'Toggled triplet')}
+          title="T"
+        >
+          Triplet
+        </button>
+        <button type="button" className="btn" onClick={addBeat} title="I or Insert">
+          Add beat
+        </button>
+        <button type="button" className="btn" onClick={removeBeat} title="Ctrl+Delete">
+          Delete beat
+        </button>
+        <button type="button" className="btn" onClick={() => addBar(false)}>
+          Insert bar before
+        </button>
+        <button type="button" className="btn" onClick={() => addBar(true)}>
+          Insert bar after
+        </button>
+        <button type="button" className="btn" onClick={removeBar} disabled={barCount <= 1}>
+          Delete bar
+        </button>
+        <button type="button" className="btn" onClick={copy} title="Ctrl+C">
+          Copy bar
+        </button>
+        <button type="button" className="btn" onClick={paste} title="Ctrl+V">
+          Paste bar
+        </button>
       </div>
       <p className="editor__help">
         Click a note or beat. Type a fret number · ←/→ beat · ↑/↓ string · Alt+↑/↓ move the note to
-        another string · Delete removes · R makes a rest · Ctrl+Z / Ctrl+Shift+Z undo and redo.
+        another string · Delete removes · R makes a rest · Alt+1–7 note length · . dot · T triplet ·
+        I adds a beat · Ctrl+Delete deletes the beat · Ctrl+C / Ctrl+V copy and paste the bar ·
+        Ctrl+Z / Ctrl+Shift+Z undo and redo.
       </p>
       {status && <p className="editor__status" role="status">{status}</p>}
 

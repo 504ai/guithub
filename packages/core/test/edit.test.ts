@@ -4,16 +4,27 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as alphaTab from '@coderline/alphatab';
 import {
+  DURATIONS,
   EditError,
   MAX_FRET,
   addNote,
+  barLength,
   canonicalizeScore,
+  copyBar,
+  deleteBar,
+  deleteBeat,
   deleteNote,
   exportAlphaTex,
   importAlphaTex,
+  insertBar,
+  insertBeat,
+  pasteBar,
+  setDuration,
   setFret,
   setRest,
-  setString
+  setString,
+  toggleDot,
+  toggleTriplet
 } from '../src/index.js';
 import { FIXTURES } from './helpers.js';
 
@@ -204,20 +215,311 @@ describe('refusals', () => {
   });
 });
 
+const SONG_B = atex('song-b-complex.atex');
+const beatAt = (bar: number, beat: number, track = 0, voice = 0) => ({ track, staff: 0, bar, voice, beat });
+
+interface Canon {
+  structure: string[];
+  tracks: string[][];
+}
+const canon = (score: Score): Canon => {
+  const c = canonicalizeScore(importAlphaTex(exportAlphaTex(score)));
+  return { structure: [...c.structure], tracks: c.tracks.map(t => [...t.lines]) };
+};
+const stable = (score: Score) => {
+  const text = exportAlphaTex(score);
+  expect(exportAlphaTex(importAlphaTex(text))).toBe(text);
+};
+const spliced = (lines: string[], at: number, remove: number, ...add: string[]) => {
+  const out = [...lines];
+  out.splice(at, remove, ...add);
+  return out;
+};
+const TIED_ACROSS = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 3.6 3.6 5.5 5.5{t} | 5.5{t} r 2.1 2.1 |`;
+
+describe('durations', () => {
+  it('setDuration changes only that bar', () => {
+    const c = changed(SONG_A, s => setDuration(s, beatAt(0, 0), DURATIONS[2]!));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toMatch(/^v0: 4\[6\/3\] 8\[6\/5\]/);
+  });
+
+  it('toggleDot adds and removes a dot', () => {
+    const c = changed(SONG_A, s => toggleDot(s, beatAt(0, 0)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toMatch(/^v0: 8\.\[6\/3\] 8\[6\/5\]/);
+    expect(
+      changed(SONG_A, s => {
+        toggleDot(s, beatAt(0, 0));
+        toggleDot(s, beatAt(0, 0));
+      })
+    ).toEqual([]);
+  });
+
+  it('toggleDot clears a double dot', () => {
+    const text = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 3.6{dd} 3.6 :16 3.6 |`;
+    const c = changed(text, s => toggleDot(s, beatAt(0, 0)));
+    expect(c[0]![2]).toMatch(/^v0: 4\[6\/3\] /);
+  });
+
+  it('toggleTriplet adds and removes 3:2', () => {
+    const c = changed(SONG_A, s => toggleTriplet(s, beatAt(0, 1)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toMatch(/^v0: 8\[6\/3\] 8t3:2\[6\/5\] 8\[5\/3h\]/);
+    // song-b bar 4 opens with a 3:2 quarter triplet
+    const off = changed(SONG_B, s => toggleTriplet(s, beatAt(4, 0)));
+    expect(off.map(([t, b]) => [t, b])).toEqual([[0, 4]]);
+    expect(off[0]![2]).toMatch(/^v0: 4\[6\/3\] 4t3:2\[6\/5\]/);
+  });
+
+  it('refuses durations the editor does not offer, and drums', () => {
+    const score = importAlphaTex(SONG_B);
+    expect(() => setDuration(score, beatAt(0, 0), 128 as alphaTab.model.Duration)).toThrow(EditError);
+    expect(() => toggleDot(score, beatAt(0, 0, 1))).toThrow(EditError);
+    expect(() => insertBeat(score, beatAt(0, 0, 1))).toThrow(EditError);
+  });
+});
+
+describe('beats', () => {
+  it('insertBeat adds a rest of the same length after the beat', () => {
+    const c = changed(SONG_A, s => insertBeat(s, beatAt(0, 0)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toBe('v0: 8[6/3] 8r 8[6/5] 8[5/3h] 8[5/5]');
+  });
+
+  it('insertBeat copies dots and triplets', () => {
+    const c = changed(SONG_B, s => insertBeat(s, beatAt(4, 2)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 4]]);
+    expect(c[0]![2]).toBe('v0: 4t3:2[6/3] 4t3:2[6/5] 4t3:2[6/7] 4t3:2r 4r');
+  });
+
+  it('insertBeat after the last beat of a bar stays in that bar', () => {
+    const c = changed(SONG_A, s => insertBeat(s, beatAt(0, 3)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toMatch(/8\[5\/5\] 8r$/);
+  });
+
+  it('deleteBeat removes the beat', () => {
+    const c = changed(SONG_A, s => deleteBeat(s, beatAt(0, 1)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toBe('v0: 8[6/3] 8[5/3h] 8[5/5]');
+  });
+
+  it('deleteBeat breaks ties out of it', () => {
+    const c = changed(TIED_ACROSS, s => deleteBeat(s, beatAt(0, 3)));
+    expect(c[0]![2]).toBe('v0: 4[6/3] 4[6/3] 4[5/5]');
+    expect(c[1]![2]).toMatch(/^v0: 4\[5\/5\] /);
+  });
+
+  it('a rest inserted between tied notes breaks the tie', () => {
+    const c = changed(TIED_ACROSS, s => insertBeat(s, beatAt(0, 2)));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toBe('v0: 4[6/3] 4[6/3] 4[5/5] 4r 4[5/5]');
+  });
+
+  it('refuses deleting the only beat', () => {
+    const score = importAlphaTex(String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:1 3.6 | 3.6 |`);
+    expect(() => deleteBeat(score, beatAt(0, 0))).toThrow('Make it a rest instead');
+  });
+});
+
+describe('bars', () => {
+  it('insertBar in the middle adds one rest bar to every track and to structure', () => {
+    const before = canon(importAlphaTex(SONG_B));
+    const score = importAlphaTex(SONG_B);
+    insertBar(score, 2); // before the 6/8 -> 4/4 change: the new bar continues 6/8
+    const after = canon(score);
+    expect(after.tracks).toEqual(before.tracks.map(t => spliced(t, 2, 0, 'v0: 1r')));
+    expect(after.structure).toEqual(spliced(before.structure, 2, 0, '-'));
+    expect(barLength(score, { track: 0, staff: 0, bar: 2 })).toEqual({ actual: 2880, expected: 2880 });
+    stable(score);
+  });
+
+  it('insertBar after a repeat start does not copy it', () => {
+    const before = canon(importAlphaTex(SONG_B));
+    const score = importAlphaTex(SONG_B);
+    insertBar(score, 1);
+    expect(canon(score).structure).toEqual(spliced(before.structure, 1, 0, '-'));
+  });
+
+  it('insertBar appends', () => {
+    const before = canon(importAlphaTex(SONG_A));
+    const score = importAlphaTex(SONG_A);
+    insertBar(score, 4);
+    const after = canon(score);
+    expect(after.tracks).toEqual(before.tracks.map(t => [...t, 'v0: 1r']));
+    expect(after.structure).toEqual([...before.structure, '-']);
+    stable(score);
+  });
+
+  it('insertBar at the start keeps the music and the starting tempo', () => {
+    const before = canon(importAlphaTex(SONG_B));
+    const score = importAlphaTex(SONG_B);
+    insertBar(score, 0);
+    const after = canon(score);
+    expect(after.tracks).toEqual(before.tracks.map(t => ['v0: 1r', ...t]));
+    expect(after.structure).toEqual(['ts=6/8 tempo=90 key=0', 'repeat-start', ...before.structure.slice(1)]);
+    stable(score);
+  });
+
+  it('deleteBar removes one bar from every track and from structure', () => {
+    const before = canon(importAlphaTex(SONG_A));
+    const score = importAlphaTex(SONG_A);
+    deleteBar(score, 1);
+    const after = canon(score);
+    expect(after.tracks).toEqual(before.tracks.map(t => spliced(t, 1, 1)));
+    expect(after.structure).toEqual(spliced(before.structure, 1, 1));
+    stable(score);
+  });
+
+  it('deleteBar moves a tempo change and a repeat start to the next bar', () => {
+    const before = canon(importAlphaTex(SONG_B));
+    const score = importAlphaTex(SONG_B);
+    deleteBar(score, 3); // tempo 140
+    deleteBar(score, 0); // repeat start; bar 1 closes the repeat
+    const after = canon(score);
+    expect(after.structure).toEqual(['ts=6/8 tempo=90 key=0 repeat-start repeat-end=2', 'ts=4/4', 'tempo=140']);
+    expect(after.tracks).toEqual(before.tracks.map(t => [t[1], t[2], t[4]]));
+    stable(score);
+  });
+
+  it('deleteBar breaks ties across it', () => {
+    const tied = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 5.5 r r r | :1 5.5{t} | :4 5.5{t} r r r |`;
+    const score = importAlphaTex(tied);
+    deleteBar(score, 1);
+    expect(canon(score).tracks[0]![1]).toBe('v0: 4[5/5] 4r 4r 4r');
+    stable(score);
+  });
+
+  it('refuses deleting the only bar and bars that do not exist', () => {
+    const score = importAlphaTex(String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:1 3.6 |`);
+    expect(() => deleteBar(score, 0)).toThrow(EditError);
+    expect(() => insertBar(score, 2)).toThrow(EditError);
+    expect(() => deleteBar(score, 1)).toThrow(EditError);
+  });
+
+  it('handles a second voice', () => {
+    const text = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+\voice
+:4 3.6 3.6 3.6 3.6 | 3.6 3.6 3.6 3.6 |
+\voice
+:2 5.1 5.1 | 5.1 5.1 |`;
+    const score = importAlphaTex(text);
+    insertBar(score, 2);
+    insertBar(score, 0);
+    deleteBeat(score, beatAt(1, 0, 0, 1));
+    stable(score);
+    const lines = canon(score).tracks[0]!;
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(lines[3]);
+    expect(lines[1]).not.toBe(lines[2]);
+    const clip = copyBar(score, { track: 0, staff: 0, bar: 2 });
+    pasteBar(score, { track: 0, staff: 0, bar: 1 }, clip);
+    stable(score);
+    expect(canon(score).tracks[0]![1]).toBe(lines[2]);
+  });
+});
+
+describe('copy and paste', () => {
+  it('pasting makes the bar equal to the source and changes nothing else', () => {
+    const score = importAlphaTex(SONG_A);
+    const clip = JSON.parse(JSON.stringify(copyBar(score, { track: 0, staff: 0, bar: 0 })));
+    const c = changed(SONG_A, s => pasteBar(s, { track: 0, staff: 0, bar: 2 }, clip));
+    const source = canon(importAlphaTex(SONG_A)).tracks[0]![0];
+    expect(c).toEqual([[0, 2, source]]);
+  });
+
+  it("pasting keeps the track's instrument", () => {
+    for (const source of [0, 1]) {
+      const score = importAlphaTex(SONG_A);
+      pasteBar(score, { track: 0, staff: 0, bar: 2 }, copyBar(score, { track: 0, staff: 0, bar: source }));
+      pasteBar(score, { track: 0, staff: 0, bar: 0 }, copyBar(score, { track: 0, staff: 0, bar: 3 }));
+      const again = importAlphaTex(exportAlphaTex(score));
+      const pasted = again.tracks[0]!.staves[0]!.bars[2]!.voices[0]!.beats;
+      expect(pasted.flatMap(b => b.automations)).toEqual([]);
+      expect(again.tracks.map(t => t.playbackInfo.program)).toEqual([30, 33]);
+    }
+  });
+
+  it('copying leaves the score untouched', () => {
+    const score = importAlphaTex(SONG_B);
+    const text = exportAlphaTex(score);
+    copyBar(score, { track: 0, staff: 0, bar: 1 });
+    expect(exportAlphaTex(score)).toBe(text);
+  });
+
+  it('a tie into the copied bar becomes a plain note', () => {
+    const tied = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 5.5 r r r | 5.5{t} r r r | 7.5 r r r |`;
+    const score = importAlphaTex(tied);
+    pasteBar(score, { track: 0, staff: 0, bar: 2 }, copyBar(score, { track: 0, staff: 0, bar: 1 }));
+    expect(canon(score).tracks[0]![2]).toBe('v0: 4[5/5] 4r 4r 4r');
+    stable(score);
+  });
+
+  it('refuses another string count, drums and unreadable clips', () => {
+    const score = importAlphaTex(SONG_B);
+    const clip = copyBar(score, { track: 0, staff: 0, bar: 0 });
+    expect(() => pasteBar(score, { track: 1, staff: 0, bar: 0 }, clip)).toThrow(EditError);
+    expect(() => copyBar(score, { track: 1, staff: 0, bar: 0 })).toThrow(EditError);
+    const a = importAlphaTex(SONG_A);
+    const guitar = copyBar(a, { track: 0, staff: 0, bar: 0 });
+    expect(() => pasteBar(a, { track: 1, staff: 0, bar: 0 }, guitar)).toThrow(EditError);
+    expect(() => pasteBar(a, { track: 0, staff: 0, bar: 0 }, { strings: 6, tex: '\\nonsense {' })).toThrow(EditError);
+  });
+});
+
+describe('barLength', () => {
+  it('reports a full bar, then an overfull one after lengthening a beat', () => {
+    const score = importAlphaTex(SONG_A);
+    const pos = { track: 0, staff: 0, bar: 0 };
+    expect(barLength(score, pos)).toEqual({ actual: 1920, expected: 3840 }); // song-a bar 0 is four eighths
+    setDuration(score, beatAt(0, 0), DURATIONS[0]!);
+    expect(barLength(score, pos)).toEqual({ actual: 5280, expected: 3840 });
+    // the overfull bar round-trips as written
+    expect(barLength(importAlphaTex(exportAlphaTex(score)), pos)).toEqual({ actual: 5280, expected: 3840 });
+    stable(score);
+  });
+
+  it('counts dots, triplets and underfull bars', () => {
+    const score = importAlphaTex(SONG_B);
+    expect(barLength(score, { track: 0, staff: 0, bar: 0 })).toEqual({ actual: 1440, expected: 2880 });
+    expect(barLength(score, { track: 0, staff: 0, bar: 4 })).toEqual({ actual: 2880, expected: 3840 });
+    toggleDot(score, beatAt(4, 3));
+    expect(barLength(score, { track: 0, staff: 0, bar: 4 }).actual).toBe(3360);
+  });
+});
+
 describe('random edit sequences', () => {
-  it('keep export -> import -> export a fixed point', () => {
+  it.each([
+    ['song-a', SONG_A],
+    ['song-b', SONG_B]
+  ])('keep export -> import -> export a fixed point (%s)', (_name, start) => {
     const op = fc.record({
-      kind: fc.integer({ min: 0, max: 4 }),
+      kind: fc.integer({ min: 0, max: 13 }),
       track: fc.nat(),
       bar: fc.nat(),
       beat: fc.nat(),
+      target: fc.nat(),
       string: fc.integer({ min: 1, max: 6 }),
       to: fc.integer({ min: 1, max: 6 }),
       fret: fc.integer({ min: 0, max: MAX_FRET })
     });
     fc.assert(
       fc.property(fc.array(op, { minLength: 1, maxLength: 12 }), ops => {
-        let text = SONG_A;
+        let text = start;
         for (const o of ops) {
           const score = importAlphaTex(text);
           const track = o.track % score.tracks.length;
@@ -225,12 +527,22 @@ describe('random edit sequences', () => {
           const bar = o.bar % bars.length;
           const beats = bars[bar]!.voices[0]!.beats;
           const pos = { track, staff: 0, bar, voice: 0, beat: o.beat % beats.length, string: o.string };
+          const barPos = { track, staff: 0, bar };
           try {
             if (o.kind === 0) setFret(score, pos, o.fret);
             else if (o.kind === 1) setString(score, pos, o.to);
             else if (o.kind === 2) addNote(score, pos, o.fret);
             else if (o.kind === 3) deleteNote(score, pos);
-            else setRest(score, pos);
+            else if (o.kind === 4) setRest(score, pos);
+            else if (o.kind === 5) setDuration(score, pos, DURATIONS[o.fret % DURATIONS.length]!);
+            else if (o.kind === 6) toggleDot(score, pos);
+            else if (o.kind === 7) toggleTriplet(score, pos);
+            else if (o.kind === 8) insertBeat(score, pos);
+            else if (o.kind === 9) deleteBeat(score, pos);
+            else if (o.kind === 10) insertBar(score, o.bar % (bars.length + 1));
+            else if (o.kind === 11) deleteBar(score, bar);
+            else if (o.kind === 12) pasteBar(score, { ...barPos, bar: o.target % bars.length }, copyBar(score, barPos));
+            else barLength(score, barPos);
           } catch (e) {
             if (!(e instanceof EditError)) throw e;
           }
@@ -240,5 +552,5 @@ describe('random edit sequences', () => {
       }),
       { numRuns: 100 }
     );
-  }, 60_000);
+  }, 120_000);
 });

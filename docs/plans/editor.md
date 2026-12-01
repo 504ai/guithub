@@ -216,6 +216,17 @@ diff touches bar 3 only").
      offers the edits (they stay on screen until then)
    - phase 2 (durations and bars)
 2. Durations and bars.
+   **Built (2026-11-30, branch `feat/editor`):** `setDuration`, `toggleDot`, `toggleTriplet`,
+   `insertBeat`/`deleteBeat` (added: without them a changed length leaves a gap you can't
+   fill), `insertBar`/`deleteBar` (whole score, all tracks), `copyBar`/`pasteBar` (clip kept in
+   sessionStorage), and `barLength` (the editor warns about over- and underfull bars; both
+   round-trip stably, so they are allowed). Keys: Alt+1–7 length, `.` dot, `T` triplet,
+   `I`/Insert add beat, Ctrl+Delete delete beat, Ctrl+C/V copy and paste bar.
+   - `deleteBar` moves a section, a repeat start or the tempo to the next bar, and a repeat end
+     to the previous bar. It drops a one-bar repeat, alternate endings and jumps.
+   - An inserted bar is one whole rest, with the time signature and key of the bar before it.
+   - Not tested: multi-staff tracks, pickup bars (they show as "too short"), alternate
+     endings, inserting a bar between tied bars.
 3. Techniques.
 4. Song structure and tracks.
 

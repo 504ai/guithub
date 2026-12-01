@@ -2,13 +2,16 @@ import * as alphaTab from '@coderline/alphatab';
 import { exportAlphaTex, importAlphaTex } from './alphatex.js';
 
 type Score = alphaTab.model.Score;
+type Bar = alphaTab.model.Bar;
 type Beat = alphaTab.model.Beat;
 type Note = alphaTab.model.Note;
+type Duration = alphaTab.model.Duration;
 
 /**
- * Pure note edits on a Score. The editor imports the stored alphaTex, applies one op,
- * then exports and re-imports, so an op only has to leave the model exportable: no
- * `score.finish` is needed because ops never add or remove beats or bars.
+ * Pure edits on a Score. The editor imports the stored alphaTex, applies one op, then
+ * exports and re-imports, so an op only has to leave the model exportable. Note and
+ * duration ops change fields in place; ops that add or remove beats or bars relink the
+ * model and run `score.finish` (see `refinish`).
  */
 
 /** Zero-based indexes into the model arrays. */
@@ -36,12 +39,25 @@ export class EditError extends Error {
 
 export const MAX_FRET = 30;
 
-function beatAt(score: Score, pos: BeatPosition): Beat {
+/** A bar of one staff. */
+export interface BarPosition {
+  track: number;
+  staff: number;
+  bar: number;
+}
+
+function barAt(score: Score, pos: BarPosition): Bar {
   const staff = score.tracks[pos.track]?.staves[pos.staff];
   if (staff?.isPercussion) throw new EditError("Drum tracks can't be edited yet.");
-  const beat = staff?.bars[pos.bar]?.voices[pos.voice]?.beats[pos.beat];
-  if (!staff || !beat) throw new EditError('That beat no longer exists.');
+  const bar = staff?.bars[pos.bar];
+  if (!staff || !bar) throw new EditError('That bar no longer exists.');
   if (staff.tuning.length === 0) throw new EditError('This track has no tab strings to edit.');
+  return bar;
+}
+
+function beatAt(score: Score, pos: BeatPosition): Beat {
+  const beat = barAt(score, pos).voices[pos.voice]?.beats[pos.beat];
+  if (!beat) throw new EditError('That beat no longer exists.');
   return beat;
 }
 
@@ -74,10 +90,14 @@ function reindex(beat: Beat): void {
   for (let i = 0; i < beat.notes.length; i++) beat.notes[i]!.index = i;
 }
 
-function notesOf(score: Score, pos: BeatPosition): Note[] {
+function notesOf(score: Score): Note[] {
   const out: Note[] = [];
-  for (const bar of score.tracks[pos.track]!.staves[pos.staff]!.bars) {
-    for (const voice of bar.voices) for (const beat of voice.beats) out.push(...beat.notes);
+  for (const track of score.tracks) {
+    for (const staff of track.staves) {
+      for (const bar of staff.bars) {
+        for (const voice of bar.voices) for (const beat of voice.beats) out.push(...beat.notes);
+      }
+    }
   }
   return out;
 }
@@ -87,8 +107,8 @@ function notesOf(score: Score, pos: BeatPosition): Note[] {
  * edit can leave flags that the next import drops, and the stored text would then change
  * in an untouched bar on the next save. Settle them now so export is already a fixed point.
  */
-function settle(score: Score, pos: BeatPosition): void {
-  const notes = notesOf(score, pos);
+function settle(score: Score): void {
+  const notes = notesOf(score);
   // A tie binds to the nearest earlier note on its string; break one that would rebind.
   for (const n of notes) {
     if (n.isTieDestination && (!n.tieOrigin || alphaTab.model.Note.findTieOrigin(n) !== n.tieOrigin)) {
@@ -99,7 +119,7 @@ function settle(score: Score, pos: BeatPosition): void {
   }
   // Hammer-on and slide targets are found during import with only part of the score
   // linked yet, so copy the result of a real re-import rather than re-deriving it.
-  const fresh = notesOf(importAlphaTex(exportAlphaTex(score)), pos);
+  const fresh = notesOf(importAlphaTex(exportAlphaTex(score)));
   if (fresh.length !== notes.length) throw new Error('settle: note count changed on re-import');
   for (let i = 0; i < notes.length; i++) {
     notes[i]!.isHammerPullOrigin = fresh[i]!.isHammerPullOrigin;
@@ -140,7 +160,7 @@ export function setString(score: Score, pos: NotePosition, toString: number): vo
     n.string = toString;
     n.beat.noteStringLookup.set(toString, n);
   }
-  settle(score, pos);
+  settle(score);
 }
 
 /** Adds a note on an empty string of the beat; a rest becomes a note beat. */
@@ -159,13 +179,13 @@ export function addNote(score: Score, pos: NotePosition, fret: number): void {
   note.fret = fret;
   beat.isEmpty = false;
   beat.addNote(note);
-  settle(score, pos);
+  settle(score);
 }
 
 /** Removes the note; ties to and from it are broken, and an emptied beat becomes a rest. */
 export function deleteNote(score: Score, pos: NotePosition): void {
   removeNote(noteAt(score, pos));
-  settle(score, pos);
+  settle(score);
 }
 
 /** Removes every note from the beat, leaving a rest of the same duration. */
@@ -173,7 +193,7 @@ export function setRest(score: Score, pos: BeatPosition): void {
   const beat = beatAt(score, pos);
   if (beat.notes.length === 0) return;
   for (const note of [...beat.notes]) removeNote(note);
-  settle(score, pos);
+  settle(score);
 }
 
 function removeNote(note: Note): void {
@@ -182,4 +202,324 @@ function removeNote(note: Note): void {
   const beat = note.beat;
   beat.removeNote(note);
   reindex(beat);
+}
+
+// ---- Phase 2: durations, beats and bars ----
+
+const { Duration: D } = alphaTab.model;
+
+/** The durations the editor offers, longest first. */
+export const DURATIONS: readonly Duration[] = [
+  D.Whole,
+  D.Half,
+  D.Quarter,
+  D.Eighth,
+  D.Sixteenth,
+  D.ThirtySecond,
+  D.SixtyFourth
+];
+
+const TICKS_PER_WHOLE = 3840; // alphaTab: 960 per quarter
+
+export function setDuration(score: Score, pos: BeatPosition, duration: Duration): void {
+  const beat = beatAt(score, pos);
+  if (!DURATIONS.includes(duration)) throw new EditError('That note length is not available.');
+  beat.duration = duration;
+}
+
+/** No dot -> dotted -> no dot. A double-dotted beat loses both dots. */
+export function toggleDot(score: Score, pos: BeatPosition): void {
+  const beat = beatAt(score, pos);
+  beat.dots = beat.dots === 0 ? 1 : 0;
+}
+
+/** Makes the beat a triplet (3:2), or a plain beat if it already is one. Other tuplets become 3:2. */
+export function toggleTriplet(score: Score, pos: BeatPosition): void {
+  const beat = beatAt(score, pos);
+  const on = beat.tupletNumerator === 3 && beat.tupletDenominator === 2;
+  beat.tupletNumerator = on ? -1 : 3;
+  beat.tupletDenominator = on ? -1 : 2;
+}
+
+function restLike(ref: Beat | undefined, duration: Duration): Beat {
+  const rest = new alphaTab.model.Beat();
+  rest.isEmpty = false;
+  rest.duration = duration;
+  if (ref) rest.dynamics = ref.dynamics; // the exporter writes `dy` wherever dynamics change
+  return rest;
+}
+
+/** The importer's placeholder for a voice with nothing in a bar; a voice must never have zero beats. */
+function placeholder(): Beat {
+  const beat = new alphaTab.model.Beat();
+  beat.isEmpty = true;
+  return beat;
+}
+
+/** Unties the note from both neighbours, unflagging the destination so `finish` can't re-tie it. */
+function untie(note: Note): void {
+  if (note.tieOrigin) note.tieOrigin.tieDestination = null;
+  const dest = note.tieDestination;
+  if (dest) {
+    dest.tieOrigin = null;
+    dest.isTieDestination = false;
+  }
+  note.tieDestination = null;
+}
+
+/** Breaks the ties into these beats' notes (used when rests are inserted just before them). */
+function untieInto(beats: (Beat | null | undefined)[]): void {
+  for (const beat of beats) {
+    for (const n of beat?.notes ?? []) if (n.tieOrigin) untie(n.tieOrigin);
+  }
+}
+
+/**
+ * After beats or bars were spliced: fix indexes and links, re-run `finish` (the exporter
+ * reads `bar.isEmpty` and voice flags that only `finish` sets; it is export-idempotent on
+ * an already finished score), then settle.
+ */
+function refinish(score: Score): void {
+  const mbs = score.masterBars;
+  mbs.forEach((mb, i) => {
+    mb.score = score;
+    mb.index = i;
+    mb.previousMasterBar = mbs[i - 1] ?? null;
+    mb.nextMasterBar = mbs[i + 1] ?? null;
+  });
+  for (const track of score.tracks) {
+    for (const staff of track.staves) {
+      staff.bars.forEach((bar, i) => {
+        bar.staff = staff;
+        bar.index = i;
+        bar.previousBar = staff.bars[i - 1] ?? null;
+        bar.nextBar = staff.bars[i + 1] ?? null;
+        bar.voices.forEach((voice, v) => {
+          voice.bar = bar;
+          voice.index = v;
+          if (voice.beats.length === 0) voice.addBeat(placeholder());
+          for (const beat of voice.beats) {
+            beat.voice = voice;
+            beat.previousBeat = null; // finish re-chains; stale links would reach removed beats
+            beat.nextBeat = null;
+          }
+        });
+      });
+    }
+  }
+  score.finish(new alphaTab.Settings());
+  settle(score);
+}
+
+/** Inserts a rest after the beat, with the same length (dots and triplet included). */
+export function insertBeat(score: Score, pos: BeatPosition): void {
+  const beat = beatAt(score, pos);
+  const rest = restLike(beat, beat.duration);
+  rest.dots = beat.dots;
+  rest.tupletNumerator = beat.tupletNumerator;
+  rest.tupletDenominator = beat.tupletDenominator;
+  untieInto([beat.nextBeat]); // a tie may not span the new rest
+  beat.voice.beats.splice(beat.index + 1, 0, rest);
+  refinish(score);
+}
+
+/** Removes the beat; ties into and out of its notes are broken. */
+export function deleteBeat(score: Score, pos: BeatPosition): void {
+  const beat = beatAt(score, pos);
+  if (beat.voice.beats.length === 1) {
+    throw new EditError('This is the only beat in the bar. Make it a rest instead.');
+  }
+  for (const n of beat.notes) untie(n);
+  beat.voice.beats.splice(beat.index, 1);
+  refinish(score);
+}
+
+/**
+ * Inserts an empty bar before `barIndex` (`barIndex` = bar count appends) in every staff:
+ * a whole rest (alphaTab's full-bar rest, whatever the meter) in voice 0, placeholders in
+ * other voices. It continues the bar before it (time signature, triplet feel, clef, key);
+ * repeats, sections, endings and tempo changes are not copied. At index 0 the new first bar
+ * takes over the starting tempo.
+ */
+export function insertBar(score: Score, barIndex: number): void {
+  const mbs = score.masterBars;
+  if (!Number.isInteger(barIndex) || barIndex < 0 || barIndex > mbs.length) {
+    throw new EditError('That bar no longer exists.');
+  }
+  const ref = Math.max(barIndex - 1, 0);
+  const refMb = mbs[ref]!;
+  const mb = new alphaTab.model.MasterBar();
+  mb.timeSignatureNumerator = refMb.timeSignatureNumerator;
+  mb.timeSignatureDenominator = refMb.timeSignatureDenominator;
+  mb.timeSignatureCommon = refMb.timeSignatureCommon;
+  mb.tripletFeel = refMb.tripletFeel;
+  if (barIndex === 0) {
+    mb.tempoAutomations = refMb.tempoAutomations.filter(a => a.ratioPosition === 0);
+    refMb.tempoAutomations = refMb.tempoAutomations.filter(a => a.ratioPosition !== 0);
+  }
+  mbs.splice(barIndex, 0, mb);
+  for (const track of score.tracks) {
+    for (const staff of track.staves) {
+      const refBar = staff.bars[ref]!;
+      const bar = new alphaTab.model.Bar();
+      bar.clef = refBar.clef;
+      bar.clefOttava = refBar.clefOttava;
+      bar.keySignature = refBar.keySignature;
+      bar.keySignatureType = refBar.keySignatureType;
+      refBar.voices.forEach((refVoice, v) => {
+        const voice = new alphaTab.model.Voice();
+        bar.addVoice(voice);
+        const refBeat = barIndex === 0 ? refVoice.beats[0] : refVoice.beats[refVoice.beats.length - 1];
+        voice.addBeat(v === 0 ? restLike(refBeat, D.Whole) : placeholder());
+      });
+      untieInto(staff.bars[barIndex]?.voices.map(v => v.beats[0]) ?? []);
+      staff.bars.splice(barIndex, 0, bar);
+    }
+  }
+  refinish(score);
+}
+
+/**
+ * Removes the bar in every staff. What it carried moves on rather than vanishing: a
+ * section, a repeat start and the tempo in force go to the next bar (unless it has its
+ * own), a repeat end to the previous bar. A repeat that both opens and closes on this bar,
+ * alternate endings and jumps are dropped. Ties into and out of it are broken.
+ */
+export function deleteBar(score: Score, barIndex: number): void {
+  const mbs = score.masterBars;
+  if (!Number.isInteger(barIndex) || barIndex < 0 || barIndex >= mbs.length) {
+    throw new EditError('That bar no longer exists.');
+  }
+  if (mbs.length === 1) throw new EditError('A song needs at least one bar.');
+  const mb = mbs.splice(barIndex, 1)[0]!;
+  const prev = mbs[barIndex - 1];
+  const next = mbs[barIndex];
+  const oneBarRepeat = mb.isRepeatStart && mb.isRepeatEnd;
+  if (next) {
+    if (mb.section && !next.section) next.section = mb.section;
+    if (mb.isRepeatStart && !oneBarRepeat) next.isRepeatStart = true;
+    const tempo = mb.tempoAutomations[mb.tempoAutomations.length - 1];
+    if (tempo && !next.tempoAutomations.some(a => a.ratioPosition === 0)) {
+      tempo.ratioPosition = 0;
+      next.tempoAutomations.unshift(tempo);
+    }
+  }
+  if (prev && mb.isRepeatEnd && !oneBarRepeat && !prev.isRepeatEnd) prev.repeatCount = mb.repeatCount;
+  for (const track of score.tracks) {
+    for (const staff of track.staves) {
+      const bar = staff.bars.splice(barIndex, 1)[0];
+      for (const voice of bar?.voices ?? []) {
+        for (const beat of voice.beats) for (const n of beat.notes) untie(n);
+      }
+    }
+  }
+  refinish(score);
+}
+
+/** A copied bar: JSON-serialisable; treat it as opaque. */
+export interface BarClip {
+  strings: number;
+  /** alphaTex of a one-bar score holding the copied voices. */
+  tex: string;
+}
+
+/** Copies one staff's bar. Ties coming into or leaving the bar are not part of the copy. */
+export function copyBar(score: Score, pos: BarPosition): BarClip {
+  barAt(score, pos);
+  // Work on a copy so moving beats into the clip leaves `score` untouched.
+  const copy = importAlphaTex(exportAlphaTex(score));
+  const staff = copy.tracks[pos.track]!.staves[pos.staff]!;
+  const bar = staff.bars[pos.bar]!;
+  const mini = new alphaTab.model.Score();
+  const mb = new alphaTab.model.MasterBar();
+  mb.timeSignatureNumerator = bar.masterBar.timeSignatureNumerator;
+  mb.timeSignatureDenominator = bar.masterBar.timeSignatureDenominator;
+  mini.addMasterBar(mb);
+  const track = new alphaTab.model.Track();
+  mini.addTrack(track);
+  const miniStaff = new alphaTab.model.Staff();
+  track.addStaff(miniStaff);
+  miniStaff.stringTuning.tunings = [...staff.tuning];
+  const miniBar = new alphaTab.model.Bar();
+  miniStaff.addBar(miniBar);
+  for (const voice of bar.voices) {
+    const miniVoice = new alphaTab.model.Voice();
+    miniBar.addVoice(miniVoice);
+    for (const beat of voice.beats) {
+      for (const n of beat.notes) {
+        if (n.tieOrigin && n.tieOrigin.beat.voice.bar !== bar) untie(n.tieOrigin);
+        if (n.tieDestination && n.tieDestination.beat.voice.bar !== bar) untie(n);
+      }
+      beat.previousBeat = null;
+      beat.nextBeat = null;
+      miniVoice.addBeat(beat);
+    }
+  }
+  mini.finish(new alphaTab.Settings());
+  return { strings: staff.tuning.length, tex: exportAlphaTex(mini) };
+}
+
+/**
+ * Replaces the bar's voices in this one staff with the clip's (clef, key and other bar
+ * settings stay). Ties into and out of the bar are broken.
+ */
+export function pasteBar(score: Score, pos: BarPosition, clip: BarClip): void {
+  const bar = barAt(score, pos);
+  const strings = bar.staff.tuning.length;
+  if (clip?.strings !== strings) {
+    throw new EditError(`The copied bar is from a ${clip?.strings}-string track; this one has ${strings} strings.`);
+  }
+  let from: Bar | undefined;
+  try {
+    from = importAlphaTex(clip.tex).tracks[0]?.staves[0]?.bars[0];
+  } catch {
+    // fall through
+  }
+  if (!from) throw new EditError("The copied bar can't be read.");
+  // The clip's one-bar score starts with the default instrument; keep the track's own.
+  for (const voice of from.voices) {
+    for (const beat of voice.beats) {
+      beat.automations = beat.automations.filter(a => a.type !== alphaTab.model.AutomationType.Instrument);
+    }
+  }
+  if (from.voices.slice(bar.voices.length).some(v => v.beats.some(b => !b.isEmpty))) {
+    throw new EditError('The copied bar has more voices than this track.');
+  }
+  for (const voice of bar.voices) {
+    for (const beat of voice.beats) for (const n of beat.notes) untie(n);
+  }
+  const voices = from.voices;
+  bar.voices.forEach((voice, v) => {
+    voice.beats = voices[v]?.beats ?? [];
+  });
+  refinish(score);
+}
+
+function beatTicks(beat: Beat): number {
+  if (beat.graceType !== alphaTab.model.GraceType.None || beat.isEmpty) return 0;
+  let ticks = TICKS_PER_WHOLE / beat.duration;
+  if (beat.dots === 1) ticks *= 1.5;
+  else if (beat.dots === 2) ticks *= 1.75;
+  if (beat.tupletNumerator > 0 && beat.tupletDenominator > 0) {
+    ticks = (ticks * beat.tupletDenominator) / beat.tupletNumerator;
+  }
+  return Math.floor(ticks);
+}
+
+/**
+ * How long the bar's content is against its time signature, in alphaTab ticks (960 per
+ * quarter). `actual` is the longest voice; a lone whole rest fills any bar, as in alphaTab.
+ */
+export function barLength(score: Score, pos: BarPosition): { actual: number; expected: number } {
+  const bar = score.tracks[pos.track]?.staves[pos.staff]?.bars[pos.bar];
+  if (!bar) throw new EditError('That bar no longer exists.');
+  const mb = score.masterBars[pos.bar]!;
+  const expected = (mb.timeSignatureNumerator * TICKS_PER_WHOLE) / mb.timeSignatureDenominator;
+  let actual = 0;
+  for (const voice of bar.voices) {
+    const only = voice.beats.length === 1 ? voice.beats[0]! : null;
+    const fullBarRest = only !== null && only.isRest && !only.isEmpty && only.duration === D.Whole;
+    actual = Math.max(actual, fullBarRest ? expected : voice.beats.reduce((sum, b) => sum + beatTicks(b), 0));
+  }
+  return { actual, expected };
 }
