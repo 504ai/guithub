@@ -228,6 +228,19 @@ diff touches bar 3 only").
    - Not tested: multi-staff tracks, pickup bars (they show as "too short"), alternate
      endings, inserting a bar between tied bars.
 3. Techniques.
+   **Built (2026-11-30, branch `feat/editor`):** `toggleNoteEffect` for hammer/pull, slide
+   (shift), vibrato (slight), palm mute, let ring, natural harmonic, dead, ghost, accent
+   (normal), staccato and tie (from the previous note on the string, copying its fret);
+   `setBend` 0/1/2 semitones; `noteEffects` drives the toolbar's pressed state. Keys: H, S,
+   B (cycles half, full, off), V, P, L, N, X, G, A, C, Shift+T.
+   - Hammer/slide and dead/harmonic switch rather than stack (a musical choice; alphaTab
+     could store both). Ghost and dead stack.
+   - Variants count as one: a legato slide or heavy accent shows as off, and toggling turns
+     it into the shift/normal variant.
+   - Hammer, slide and tie are refused without a note to connect to, or when alphaTab
+     would drop the connection on save.
+   - Not tested: chords, a second voice, the bass track, bends on tied notes; bend shapes
+     other than bend-and-hold, and other harmonic types, can't be entered yet.
 4. Song structure and tracks.
 
 Each phase is one PR.

@@ -523,3 +523,204 @@ export function barLength(score: Score, pos: BarPosition): { actual: number; exp
   }
   return { actual, expected };
 }
+
+// ---- Phase 3: techniques ----
+
+const M = alphaTab.model;
+
+export type NoteEffect =
+  | 'hammer'
+  | 'slide'
+  | 'bend'
+  | 'vibrato'
+  | 'palmMute'
+  | 'letRing'
+  | 'harmonic'
+  | 'dead'
+  | 'ghost'
+  | 'accent'
+  | 'staccato'
+  | 'tie';
+
+export const NOTE_EFFECTS: readonly NoteEffect[] = [
+  'hammer',
+  'slide',
+  'bend',
+  'vibrato',
+  'palmMute',
+  'letRing',
+  'harmonic',
+  'dead',
+  'ghost',
+  'accent',
+  'staccato',
+  'tie'
+];
+
+/**
+ * An effect with variants means one variant: 'slide' = shift slide, 'vibrato' = slight,
+ * 'accent' = normal accent, 'harmonic' = natural harmonic, 'bend' = any bend. Toggling one
+ * on a note that has another variant switches it to this one.
+ */
+function hasEffect(note: Note, effect: NoteEffect): boolean {
+  switch (effect) {
+    case 'hammer':
+      return note.isHammerPullOrigin;
+    case 'slide':
+      return note.slideOutType === M.SlideOutType.Shift;
+    case 'bend':
+      return note.bendType !== M.BendType.None;
+    case 'vibrato':
+      return note.vibrato === M.VibratoType.Slight;
+    case 'palmMute':
+      return note.isPalmMute;
+    case 'letRing':
+      return note.isLetRing;
+    case 'harmonic':
+      return note.harmonicType === M.HarmonicType.Natural;
+    case 'dead':
+      return note.isDead;
+    case 'ghost':
+      return note.isGhost;
+    case 'accent':
+      return note.accentuated === M.AccentuationType.Normal;
+    case 'staccato':
+      return note.isStaccato;
+    case 'tie':
+      return note.isTieDestination;
+  }
+}
+
+/** Which effects are on for the note, in `NOTE_EFFECTS` order. */
+export function noteEffects(score: Score, pos: NotePosition): NoteEffect[] {
+  const note = noteAt(score, pos);
+  return NOTE_EFFECTS.filter(e => hasEffect(note, e));
+}
+
+function clearHammer(note: Note): void {
+  note.isHammerPullOrigin = false;
+  if (note.hammerPullDestination) note.hammerPullDestination.hammerPullOrigin = null;
+  note.hammerPullDestination = null;
+}
+
+/** Clears a slide into the next note (shift or legato); slides out to nowhere are kept. */
+function clearSlideToNext(note: Note): void {
+  if (note.slideOutType !== M.SlideOutType.Shift && note.slideOutType !== M.SlideOutType.Legato) return;
+  note.slideOutType = M.SlideOutType.None;
+  if (note.slideTarget) note.slideTarget.slideOrigin = null;
+  note.slideTarget = null;
+}
+
+/**
+ * Turns one effect on or off. Exclusive pairs switch instead of stacking: hammer/slide
+ * (both say how the note moves to the next one) and dead/harmonic (a dead note has no pitch).
+ * alphaTab round-trips both pairs; the exclusivity is a musical choice. Turning an effect
+ * off touches only that effect; other effects on the note are kept.
+ */
+export function toggleNoteEffect(score: Score, pos: NotePosition, effect: NoteEffect): void {
+  const note = noteAt(score, pos);
+  if (!NOTE_EFFECTS.includes(effect)) throw new EditError('That technique is not available.');
+  const on = !hasEffect(note, effect);
+  switch (effect) {
+    case 'hammer':
+      if (on && !M.Note.findHammerPullDestination(note)) {
+        throw new EditError('A hammer-on or pull-off needs a next note on this string.');
+      }
+      clearHammer(note);
+      if (on) {
+        clearSlideToNext(note);
+        note.isHammerPullOrigin = true;
+      }
+      break;
+    case 'slide':
+      if (on && !M.Note.nextNoteOnSameLine(note)) throw new EditError('A slide needs a next note on this string.');
+      clearSlideToNext(note);
+      if (on) {
+        clearHammer(note);
+        note.slideOutType = M.SlideOutType.Shift;
+      }
+      break;
+    case 'bend':
+      setBendOn(note, on ? 2 : 0);
+      break;
+    case 'vibrato':
+      note.vibrato = on ? M.VibratoType.Slight : M.VibratoType.None;
+      break;
+    case 'palmMute':
+      note.isPalmMute = on;
+      break;
+    case 'letRing':
+      note.isLetRing = on;
+      break;
+    case 'harmonic':
+      note.harmonicType = on ? M.HarmonicType.Natural : M.HarmonicType.None;
+      note.harmonicValue = 0; // the importer derives it from the fret
+      if (on) note.isDead = false;
+      break;
+    case 'dead':
+      note.isDead = on;
+      if (on) {
+        note.harmonicType = M.HarmonicType.None;
+        note.harmonicValue = 0;
+      }
+      break;
+    case 'ghost':
+      note.isGhost = on;
+      break;
+    case 'accent':
+      note.accentuated = on ? M.AccentuationType.Normal : M.AccentuationType.None;
+      break;
+    case 'staccato':
+      note.isStaccato = on;
+      break;
+    case 'tie':
+      if (on) tieToPrevious(note, pos, score);
+      else {
+        // only the tie into this note; a tie out of it stays
+        if (note.tieOrigin) note.tieOrigin.tieDestination = null;
+        note.tieOrigin = null;
+        note.isTieDestination = false;
+      }
+      break;
+  }
+  settle(score);
+  // settle copies hammer/slide flags from a real re-import; refuse if it found no target
+  if (on && !hasEffect(note, effect)) {
+    throw new EditError(
+      effect === 'hammer' || effect === 'slide'
+        ? "alphaTab can't connect this note to the next note on its string, so it would drop the technique on save."
+        : "That technique can't be added to this note."
+    );
+  }
+}
+
+/** Ties the note to the previous note on its string; the tied chain takes the origin's fret. */
+function tieToPrevious(note: Note, pos: NotePosition, score: Score): void {
+  const origin = M.Note.findTieOrigin(note);
+  if (!origin) throw new EditError(`String ${displayString(score, pos)} has no earlier note to tie from.`);
+  if (origin.tieDestination && origin.tieDestination !== note) untie(origin);
+  origin.tieDestination = note;
+  note.tieOrigin = origin;
+  note.isTieDestination = true;
+  for (const n of tieChain(note)) n.fret = origin.fret;
+}
+
+/** Plain bend up and hold; alphaTab bend values are quarter tones. */
+function setBendOn(note: Note, semitones: number): void {
+  note.bendPoints = null;
+  note.maxBendPoint = null;
+  note.bendType = M.BendType.None;
+  note.bendStyle = M.BendStyle.Default;
+  if (semitones === 0) return;
+  note.addBendPoint(new M.BendPoint(0, 0));
+  note.addBendPoint(new M.BendPoint(60, semitones * 2));
+  note.bendType = M.BendType.Bend;
+}
+
+/** 0 removes the bend, 1 = half bend, 2 = full bend (bend up, hold). */
+export function setBend(score: Score, pos: NotePosition, semitones: 0 | 1 | 2): void {
+  const note = noteAt(score, pos);
+  if (semitones !== 0 && semitones !== 1 && semitones !== 2) throw new EditError('A bend is 0, 1 or 2 semitones.');
+  setBendOn(note, semitones);
+  settle(score);
+}

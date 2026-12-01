@@ -22,6 +22,11 @@ import {
   toggleDot,
   toggleTriplet,
   type BarClip,
+  NOTE_EFFECTS,
+  noteEffects,
+  setBend,
+  toggleNoteEffect,
+  type NoteEffect,
   setString,
   type NotePosition
 } from '@guithub/core';
@@ -34,7 +39,30 @@ type Op = (score: alphaTab.model.Score) => void;
 
 const RENDER_DELAY_MS = 150;
 const CLIP_KEY = 'guithub-bar-clip';
+
+/** Toolbar label and shortcut for each technique. Shift+T is tie because T is triplet. */
+const EFFECT_UI: Record<NoteEffect, { label: string; key: string }> = {
+  hammer: { label: 'Hammer/pull', key: 'H' },
+  slide: { label: 'Slide', key: 'S' },
+  bend: { label: 'Bend', key: 'B' },
+  vibrato: { label: 'Vibrato', key: 'V' },
+  palmMute: { label: 'Palm mute', key: 'P' },
+  letRing: { label: 'Let ring', key: 'L' },
+  harmonic: { label: 'Harmonic', key: 'N' },
+  dead: { label: 'Dead note', key: 'X' },
+  ghost: { label: 'Ghost note', key: 'G' },
+  accent: { label: 'Accent', key: 'A' },
+  staccato: { label: 'Staccato', key: 'C' },
+  tie: { label: 'Tie', key: 'Shift+T' }
+};
 const SECOND_DIGIT_MS = 500;
+
+const EFFECT_KEYS = new Map<string, NoteEffect>(
+  (Object.entries({
+    h: 'hammer', s: 'slide', b: 'bend', v: 'vibrato', p: 'palmMute', l: 'letRing',
+    n: 'harmonic', x: 'dead', g: 'ghost', a: 'accent', c: 'staccato'
+  }) as [string, NoteEffect][])
+);
 
 /** Finds the beat a cursor points at, or null when the score has no such beat. */
 function beatAt(score: alphaTab.model.Score, c: Cursor): alphaTab.model.Beat | null {
@@ -292,6 +320,20 @@ export function EditorPage() {
     apply(s => pasteBar(s, barPos, clip), `Pasted into bar ${cursor.bar + 1}`);
   };
 
+  const noteAtCursor = noteHere();
+  const effectsHere: NoteEffect[] = score && noteAtCursor ? noteEffects(score, cursor) : [];
+  // alphaTab bend values are quarter tones: 2 = half bend (1 semitone), 4 = full (2).
+  const bendHere = Math.round((noteAtCursor?.maxBendPoint?.value ?? 0) / 2);
+  const toggleEffect = (effect: NoteEffect) => {
+    if (effect === 'bend') {
+      const next = ((bendHere + 1) % 3) as 0 | 1 | 2;
+      apply(s => setBend(s, cursor, next), ['Removed bend', 'Half bend', 'Full bend'][next]!);
+    } else {
+      const on = effectsHere.includes(effect);
+      apply(s => toggleNoteEffect(s, cursor, effect), `${EFFECT_UI[effect].label} ${on ? 'off' : 'on'}`);
+    }
+  };
+
   const fill = score ? barLength(score, barPos) : null;
   const fillWarning =
     fill && fill.actual !== fill.expected
@@ -360,6 +402,12 @@ export function EditorPage() {
           return true;
         case event.key === '.':
           apply(s => toggleDot(s, cursor), 'Toggled dot');
+          return true;
+        case event.key === 'T' && event.shiftKey && !mod:
+          toggleEffect('tie');
+          return true;
+        case !mod && !event.altKey && EFFECT_KEYS.has(event.key.toLowerCase()):
+          toggleEffect(EFFECT_KEYS.get(event.key.toLowerCase())!);
           return true;
         case event.key.toLowerCase() === 't' && !mod:
           apply(s => toggleTriplet(s, cursor), 'Toggled triplet');
@@ -582,10 +630,31 @@ export function EditorPage() {
           Paste bar
         </button>
       </div>
+      <div className="editor__toolbar" role="toolbar" aria-label="Techniques">
+        {NOTE_EFFECTS.map(effect => (
+          <button
+            key={effect}
+            type="button"
+            className="btn"
+            disabled={!here}
+            aria-pressed={effect === 'bend' ? bendHere > 0 : effectsHere.includes(effect)}
+            onClick={() => toggleEffect(effect)}
+            title={EFFECT_UI[effect].key}
+          >
+            {effect === 'bend' && bendHere > 0
+              ? bendHere === 1
+                ? 'Half bend'
+                : 'Full bend'
+              : EFFECT_UI[effect].label}
+          </button>
+        ))}
+      </div>
       <p className="editor__help">
         Click a note or beat. Type a fret number · ←/→ beat · ↑/↓ string · Alt+↑/↓ move the note to
         another string · Delete removes · R makes a rest · Alt+1–7 note length · . dot · T triplet ·
         I adds a beat · Ctrl+Delete deletes the beat · Ctrl+C / Ctrl+V copy and paste the bar ·
+        Techniques: H hammer/pull · S slide · B bend (half, full, off) · V vibrato · P palm mute · L let
+        ring · N harmonic · X dead · G ghost · A accent · C staccato · Shift+T tie ·
         Ctrl+Z / Ctrl+Shift+Z undo and redo.
       </p>
       {status && <p className="editor__status" role="status">{status}</p>}

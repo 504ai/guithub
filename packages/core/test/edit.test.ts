@@ -7,6 +7,7 @@ import {
   DURATIONS,
   EditError,
   MAX_FRET,
+  NOTE_EFFECTS,
   addNote,
   barLength,
   canonicalizeScore,
@@ -18,12 +19,15 @@ import {
   importAlphaTex,
   insertBar,
   insertBeat,
+  noteEffects,
   pasteBar,
   setDuration,
   setFret,
+  setBend,
   setRest,
   setString,
   toggleDot,
+  toggleNoteEffect,
   toggleTriplet
 } from '../src/index.js';
 import { FIXTURES } from './helpers.js';
@@ -508,7 +512,7 @@ describe('random edit sequences', () => {
     ['song-b', SONG_B]
   ])('keep export -> import -> export a fixed point (%s)', (_name, start) => {
     const op = fc.record({
-      kind: fc.integer({ min: 0, max: 13 }),
+      kind: fc.integer({ min: 0, max: 15 }),
       track: fc.nat(),
       bar: fc.nat(),
       beat: fc.nat(),
@@ -526,7 +530,10 @@ describe('random edit sequences', () => {
           const bars = score.tracks[track]!.staves[0]!.bars;
           const bar = o.bar % bars.length;
           const beats = bars[bar]!.voices[0]!.beats;
-          const pos = { track, staff: 0, bar, voice: 0, beat: o.beat % beats.length, string: o.string };
+          const beat = beats[o.beat % beats.length]!;
+          // technique ops need an existing note, so mostly pick one on the beat
+          const string = o.kind >= 13 && beat.notes.length > 0 ? beat.notes[o.string % beat.notes.length]!.string : o.string;
+          const pos = { track, staff: 0, bar, voice: 0, beat: beat.index, string };
           const barPos = { track, staff: 0, bar };
           try {
             if (o.kind === 0) setFret(score, pos, o.fret);
@@ -542,6 +549,8 @@ describe('random edit sequences', () => {
             else if (o.kind === 10) insertBar(score, o.bar % (bars.length + 1));
             else if (o.kind === 11) deleteBar(score, bar);
             else if (o.kind === 12) pasteBar(score, { ...barPos, bar: o.target % bars.length }, copyBar(score, barPos));
+            else if (o.kind === 13) toggleNoteEffect(score, pos, NOTE_EFFECTS[o.fret % NOTE_EFFECTS.length]!);
+            else if (o.kind === 14) setBend(score, pos, (o.fret % 3) as 0 | 1 | 2);
             else barLength(score, barPos);
           } catch (e) {
             if (!(e instanceof EditError)) throw e;
@@ -553,4 +562,131 @@ describe('random edit sequences', () => {
       { numRuns: 100 }
     );
   }, 120_000);
+});
+
+describe('techniques', () => {
+  /** The editor's loop: each edit runs on a fresh import of the previous export. */
+  const loop = (text: string, ...edits: ((s: Score) => void)[]): string => {
+    for (const edit of edits) {
+      const score = importAlphaTex(text);
+      edit(score);
+      text = exportAlphaTex(score);
+      expect(exportAlphaTex(importAlphaTex(text))).toBe(text);
+    }
+    return text;
+  };
+  const canonOf = (text: string) => canon(importAlphaTex(text)).tracks;
+
+  // song-a bar 0: 8[6/3] 8[6/5] 8[5/3h] 8[5/5]; bar 3 opens 8[6/3] 8[6/3]
+  it.each([
+    ['hammer', at(0, 0), '8[6/3h]'],
+    ['slide', at(0, 0), '8[6/3o1]'],
+    ['bend', at(0, 0), '8[6/3b2(0,0;60,4)]'],
+    ['vibrato', at(0, 0), '8[6/3v1]'],
+    ['palmMute', at(0, 0), '8[6/3P]'],
+    ['letRing', at(0, 0), '8[6/3L]'],
+    ['harmonic', at(0, 0), '8[6/3H1'],
+    ['dead', at(0, 0), '8[6/3x]'],
+    ['ghost', at(0, 0), '8[6/3G]'],
+    ['accent', at(0, 0), '8[6/3a1]'],
+    ['staccato', at(0, 0), '8[6/3.]'],
+    ['tie', at(3, 1), '8[6/3] 8[6/3T]']
+  ] as const)('%s toggles on in one bar and off again exactly', (effect, pos, token) => {
+    const c = changed(SONG_A, s => toggleNoteEffect(s, pos, effect));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, pos.bar]]);
+    expect(c[0]![2]).toContain(token);
+    const on = loop(SONG_A, s => toggleNoteEffect(s, pos, effect));
+    expect(noteEffects(importAlphaTex(on), pos)).toEqual([effect]);
+    const off = loop(on, s => toggleNoteEffect(s, pos, effect));
+    expect(canonOf(off)).toEqual(canonOf(SONG_A));
+  });
+
+  it('hammer, slide and tie work across a bar line', () => {
+    // bar 0 beat 3 is 5/5 on model string 2; the next note on it is bar 1 beat 0 (5/7)
+    for (const [effect, token] of [
+      ['hammer', '8[5/5h]'],
+      ['slide', '8[5/5o1]']
+    ] as const) {
+      const c = changed(SONG_A, s => toggleNoteEffect(s, at(0, 3, 2), effect));
+      expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+      expect(c[0]![2].endsWith(token)).toBe(true);
+    }
+    const tie = changed(SONG_A, s => toggleNoteEffect(s, at(1, 0, 2), 'tie'));
+    expect(tie.map(([t, b]) => [t, b])).toEqual([[0, 1]]);
+    expect(tie[0]![2]).toMatch(/^v0: 4\[5\/5T\] /); // fret copied from the origin
+    const off = loop(SONG_A, s => toggleNoteEffect(s, at(1, 0, 2), 'tie'), s => toggleNoteEffect(s, at(1, 0, 2), 'tie'));
+    expect(canonOf(off)[0]![1]).toMatch(/^v0: 4\[5\/5\] /); // the fret stays
+  });
+
+  it('toggling tie off keeps the tie out of the note', () => {
+    const chain = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 5.5 5.5{t} 5.5{t} r |`;
+    const c = changed(chain, s => toggleNoteEffect(s, at(0, 1, 2), 'tie'));
+    expect(c[0]![2]).toBe('v0: 4[5/5] 4[5/5] 4[5/5T] 4r');
+  });
+
+  it('turns off effects already in the fixtures', () => {
+    expect(changed(SONG_A, s => toggleNoteEffect(s, at(0, 2, 2), 'hammer'))[0]![2]).toBe(
+      'v0: 8[6/3] 8[6/5] 8[5/3] 8[5/5]'
+    );
+    expect(changed(SONG_B, s => toggleNoteEffect(s, at(0, 0), 'palmMute'))[0]![2]).toMatch(/^v0: 8\[6\/3\] 8\[6\/3P\]P/);
+  });
+
+  it('turning hammer or slide off keeps the other', () => {
+    const both = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 5.5{h ss} 7.5 r r |`;
+    expect(changed(both, s => toggleNoteEffect(s, at(0, 0, 2), 'hammer'))[0]![2]).toBe('v0: 4[5/5o1] 4[5/7] 4r 4r');
+    expect(changed(both, s => toggleNoteEffect(s, at(0, 0, 2), 'slide'))[0]![2]).toBe('v0: 4[5/5h] 4[5/7] 4r 4r');
+  });
+
+  it('keeps effects it does not touch', () => {
+    const c = changed(SONG_B, s => toggleNoteEffect(s, at(0, 0), 'vibrato'));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 0]]);
+    expect(c[0]![2]).toMatch(/^v0: 8\[6\/3Pv1\]/);
+  });
+
+  it('switches exclusive pairs and variants', () => {
+    const score = importAlphaTex(SONG_A);
+    toggleNoteEffect(score, at(0, 0), 'dead');
+    toggleNoteEffect(score, at(0, 0), 'harmonic');
+    expect(noteEffects(score, at(0, 0))).toEqual(['harmonic']);
+    toggleNoteEffect(score, at(0, 0), 'dead');
+    expect(noteEffects(score, at(0, 0))).toEqual(['dead']);
+    toggleNoteEffect(score, at(0, 2, 2), 'slide'); // was a hammer-on
+    expect(noteEffects(score, at(0, 2, 2))).toEqual(['slide']);
+    toggleNoteEffect(score, at(0, 0), 'ghost'); // ghost and dead stack
+    expect(noteEffects(importAlphaTex(exportAlphaTex(score)), at(0, 0))).toEqual(['dead', 'ghost']);
+    // song-b bar 2 beat 1 is a legato slide (o2): 'slide' switches it to a shift slide
+    const c = changed(SONG_B, s => toggleNoteEffect(s, at(2, 1, 2), 'slide'));
+    expect(c[0]![2]).toContain('[5/7o1]');
+  });
+
+  it('setBend sets half, full and no bend', () => {
+    expect(changed(SONG_A, s => setBend(s, at(0, 0), 1))[0]![2]).toMatch(/^v0: 8\[6\/3b2\(0,0;60,2\)\] /);
+    expect(changed(SONG_A, s => setBend(s, at(0, 0), 2))[0]![2]).toMatch(/^v0: 8\[6\/3b2\(0,0;60,4\)\] /);
+    // song-a bar 2 beat 2 is 7.5{b(0 4)}: already a plain full bend
+    expect(changed(SONG_A, s => setBend(s, at(2, 2, 2), 2))).toEqual([]);
+    const c = changed(SONG_A, s => setBend(s, at(2, 2, 2), 0));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[0, 2]]);
+    expect(c[0]![2]).toContain('8[5/7] 8[5/7] 4r');
+    const back = loop(SONG_A, s => setBend(s, at(0, 0), 1), s => setBend(s, at(0, 0), 0));
+    expect(canonOf(back)).toEqual(canonOf(SONG_A));
+  });
+
+  it('refuses what it cannot do', () => {
+    const refuse = (edit: (s: Score) => void) => expect(() => edit(importAlphaTex(SONG_A))).toThrow(EditError);
+    refuse(s => toggleNoteEffect(s, at(3, 7, 2), 'hammer')); // last note on the string
+    refuse(s => toggleNoteEffect(s, at(3, 7, 2), 'slide'));
+    refuse(s => toggleNoteEffect(s, at(0, 0), 'tie')); // first note on the string
+    refuse(s => toggleNoteEffect(s, at(0, 0, 4), 'vibrato')); // no note there
+    refuse(s => toggleNoteEffect(s, at(99, 0), 'vibrato'));
+    refuse(s => toggleNoteEffect(s, at(0, 0), 'wah' as 'tie'));
+    refuse(s => setBend(s, at(0, 0), 3 as 2));
+    refuse(s => noteEffects(s, at(0, 0, 4)));
+    expect(() => toggleNoteEffect(importAlphaTex(SONG_B), at(0, 0, 1, 1), 'ghost')).toThrow(
+      "Drum tracks can't be edited yet."
+    );
+  });
 });
