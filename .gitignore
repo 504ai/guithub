@@ -12,3 +12,6 @@ packages/web/public/soundfont/
 
 # Per-user Claude Code settings; .claude/launch.json is shared.
 .claude/settings.local.json
+
+# Local PR screenshots, dragged into the PR description by hand.
+pr-screenshots/

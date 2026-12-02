@@ -264,6 +264,12 @@ export function EditorPage() {
         return;
       }
       setScore(fresh);
+      // A drum track has no tablature staff, so the Tab profile leaves it with no staff at all.
+      const profile = fresh.tracks[trackIndex]?.isPercussion ? alphaTab.StaveProfile.Score : alphaTab.StaveProfile.Tab;
+      if (atApi.settings.display.staveProfile !== profile) {
+        atApi.settings.display.staveProfile = profile;
+        atApi.updateSettings();
+      }
       atApi.renderScore(fresh, [trackIndex], { reuseViewport: true });
     }, history.index === 0 && !score ? 0 : RENDER_DELAY_MS);
     return () => window.clearTimeout(timer);
