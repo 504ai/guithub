@@ -1,4 +1,4 @@
-import { createContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 /**
  * Height of the pinned bar, for code that scrolls the page itself: alphaTab's
@@ -43,7 +43,6 @@ export function ScoreLayout({
   className = '',
   children
 }: ScoreLayoutProps) {
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [stuck, setStuck] = useState(false);
@@ -59,7 +58,6 @@ export function ScoreLayout({
   }, []);
 
   useEffect(() => {
-    rootRef.current?.style.setProperty('--sticky-h', `${height}px`);
     // So scrollIntoView and anchor jumps land below the bar instead of under it.
     const html = document.documentElement;
     html.style.scrollPaddingTop = `${height + 16}px`;
@@ -86,7 +84,10 @@ export function ScoreLayout({
 
   return (
     <StickyOffsetContext.Provider value={height}>
-      <div ref={rootRef} className={`score-layout ${className}`}>
+      <div
+        className={`score-layout ${className}`}
+        style={{ '--sticky-h': `${height}px` } as CSSProperties}
+      >
         <header className="score-head">
           <div className="breadcrumb">{crumbs}</div>
           <h1>{title}</h1>

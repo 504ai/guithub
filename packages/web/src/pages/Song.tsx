@@ -173,7 +173,9 @@ export function SongPage() {
           {metadata && ` · ${metadata.tempo} bpm · ${metadata.barCount} bars`}
         </>
       }
-      controls={<PlayerBar api={playerApi} />}
+      // Keyed by version: each version gets a new alphaTab instance, and a PlayerBar kept
+      // from the last one would think its sounds were loaded and play silence.
+      controls={<PlayerBar key={selected ?? ''} api={playerApi} />}
       actions={
         <>
           {previous && selected && (

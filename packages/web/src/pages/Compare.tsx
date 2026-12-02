@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { TabViewer, type BarHighlight } from '../components/TabViewer.js';
@@ -132,7 +132,11 @@ export function ComparePage() {
   const beforeTrackIndex = track ? trackIndexFor(track, 'before') : null;
   const afterTrackIndex = track ? trackIndexFor(track, 'after') : null;
 
+  // The follower of the last jump, so a second jump can end it before starting its own.
+  const stopFollowing = useRef<(() => void) | null>(null);
+
   const scrollToBar = (position: number) => {
+    stopFollowing.current?.();
     const target = document.getElementById(`change-${position}`);
     const list = target?.parentElement;
     if (!target || !list) return;
@@ -147,11 +151,13 @@ export function ComparePage() {
       else target.scrollIntoView({ block: 'start' });
     });
     const stop = () => {
+      if (stopFollowing.current === stop) stopFollowing.current = null;
       follow.disconnect();
       window.removeEventListener('wheel', stop);
       window.removeEventListener('touchstart', stop);
       window.removeEventListener('keydown', stop);
     };
+    stopFollowing.current = stop;
     follow.observe(list);
     window.addEventListener('wheel', stop, { passive: true });
     window.addEventListener('touchstart', stop, { passive: true });

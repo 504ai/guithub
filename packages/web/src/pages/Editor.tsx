@@ -43,7 +43,7 @@ import {
   setTuning
 } from '@guithub/core';
 import { ApiError, api } from '../api.js';
-import { PlayerBar, playerSettings, usePlaybackScroll } from '../components/PlayerBar.js';
+import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { Tool } from '../components/Tool.js';
 import { applyScoreTheme, useTheme } from '../theme.js';
@@ -234,8 +234,8 @@ export function EditorPage() {
         includeNoteBounds: true
       },
       display: { layoutMode: alphaTab.LayoutMode.Page, staveProfile: alphaTab.StaveProfile.Tab, scale: 1 },
-      // Scrolling follows playback only while playing (usePlaybackScroll).
-      player: { ...playerSettings, scrollMode: alphaTab.ScrollMode.Off }
+      // Scrolling follows playback only while playing (PlayerBar's usePlaybackScroll).
+      player: playerSettings
     });
     applyScoreTheme(instance.settings, theme);
     instance.updateSettings();
@@ -325,8 +325,6 @@ export function EditorPage() {
     [atApi]
   );
   useEffect(drawCursor, [drawCursor]);
-
-  usePlaybackScroll(atApi);
 
   // The playback line shows only while playing; the edit cursor only while not.
   const [playing, setPlaying] = useState(false);
