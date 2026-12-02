@@ -688,6 +688,75 @@ select {
 .rail-item--active .staves-toggle__glyph { color: var(--accent); }
 .rail__note { margin: 6px 10px 0; font-size: 12px; color: var(--text-faint); }
 
+/* Mixer: a strip per track, master last, like a small mixing board. The row scrolls
+   sideways when there are more strips than fit. */
+.mixer {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scrollbar-width: thin;
+}
+.mixer__strip {
+  flex: none;
+  width: 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.mixer__strip--master { margin-left: 2px; padding-left: 6px; border-left: 1px solid var(--border); width: 42px; }
+.mixer__number {
+  width: 34px;
+  padding: 2px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+.mixer__number::-webkit-inner-spin-button,
+.mixer__number::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.mixer__fader {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 20px;
+  height: 110px;
+  margin: 2px 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.mixer__toggle {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mixer__toggle:hover { border-color: var(--btn-hover-border); color: var(--text); }
+.mixer__toggle--solo[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.mixer__toggle--mute[aria-pressed="true"] { background: var(--removed); border-color: var(--removed); color: #fff; }
+.mixer__number-label { font-weight: 600; color: var(--text-dim); }
+.mixer__name {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.mixer__short { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .score-rail .version-row { padding: 8px; }
 
 /* Below this the score needs the room more than the tracks need a column: the left rail
@@ -779,6 +848,7 @@ select {
   outline-offset: 2px;
 }
 .tab-viewer__surface:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mixer__toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto !important; }
