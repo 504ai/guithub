@@ -680,6 +680,14 @@ select {
 .rail-item__name { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rail-item__meta { font-size: 12px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Show: notation / tablature. Each is a toggle; the last one on is disabled. */
+.staves-toggle__item { flex-direction: row; align-items: center; gap: 10px; }
+.staves-toggle__item:disabled { cursor: default; }
+.staves-toggle__glyph { flex: none; width: 20px; height: 16px; stroke: currentColor; stroke-width: 1; color: var(--text-faint); }
+.staves-toggle__fill { fill: currentColor; stroke: none; font: 700 8px system-ui, sans-serif; }
+.rail-item--active .staves-toggle__glyph { color: var(--accent); }
+.rail__note { margin: 6px 10px 0; font-size: 12px; color: var(--text-faint); }
+
 .score-rail .version-row { padding: 8px; }
 
 /* Below this the score needs the room more than the tracks need a column: the left rail
@@ -695,6 +703,10 @@ select {
     grid-column: 1;
   }
   .score-rail--left .rail__title { display: none; }
+  /* The Show toggles and the track chips share one wrapping row. */
+  .score-rail--left { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+  .score-rail--left .rail-section + .rail-section { margin-top: 0; padding-top: 0; border-top: 0; }
+  .score-rail--left .rail__note { margin: 0; }
   .score-rail--left .rail-list { flex-direction: row; flex-wrap: wrap; gap: 6px; }
   .score-rail--left .rail-item { width: auto; border: 1px solid var(--border); }
   .score-rail--left .rail-item--active { border-color: var(--accent-dim); }
