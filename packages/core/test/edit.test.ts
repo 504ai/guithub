@@ -36,6 +36,7 @@ import {
   setString,
   setTempo,
   setTimeSignature,
+  setTrackVolume,
   setTuning,
   toggleDot,
   toggleNoteEffect,
@@ -904,5 +905,16 @@ describe('tracks', () => {
     refused(SONG_A, s => renameTrack(s, 0, 'bass'));
     refused(SONG_A, s => renameTrack(s, 0, ''));
     refused(SONG_A, s => renameTrack(s, 3, 'Lead'));
+  });
+
+  it('setTrackVolume stores the volume and leaves the music alone', () => {
+    const score = applied(SONG_B, s => setTrackVolume(s, 1, 5));
+    expect(score.tracks.map(t => t.playbackInfo.volume)).toEqual([importAlphaTex(SONG_B).tracks[0]!.playbackInfo.volume, 5]);
+    expect(changed(SONG_B, s => setTrackVolume(s, 0, 0))).toEqual([]);
+    expect(applied(SONG_A, s => setTrackVolume(s, 0, 0)).tracks[0]!.playbackInfo.volume).toBe(0);
+    refused(SONG_A, s => setTrackVolume(s, 0, 17));
+    refused(SONG_A, s => setTrackVolume(s, 0, -1));
+    refused(SONG_A, s => setTrackVolume(s, 0, 2.5));
+    refused(SONG_A, s => setTrackVolume(s, 5, 8));
   });
 });
