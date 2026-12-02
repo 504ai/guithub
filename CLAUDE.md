@@ -83,4 +83,4 @@ Screenshots for changes a user can see in `packages/web`:
 - Visual bug fix: before (`main`) and after (branch), same song and view.
 - Chores, refactors, non-visual fixes: none.
 
-Use `./data`, with a song from `/fixtures` if needed. Save PNGs to `pr-screenshots/` (gitignored) and list them in the PR description so they can be dragged in.
+Use `./data`, with a song from `/fixtures` if needed. Save PNGs to `pr-screenshots/` (gitignored). A path there means nothing on GitHub, so once the PR is open, upload them with `scripts/pr-screenshots.sh <pr-number> pr-screenshots/<file>.png...` (Git Bash on Windows) and put the markdown lines it prints in the PR description (`gh pr edit <n> --body-file ...`). It commits them to `pr-<n>/` on the orphan `pr-screenshots` branch, which is never merged; the repo is public, so the images render for everyone.
