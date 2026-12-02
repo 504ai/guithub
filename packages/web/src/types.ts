@@ -25,6 +25,12 @@ export interface BandMember {
   role: BandRole;
 }
 
+/** An account a band manager could add: never the email. */
+export interface UserMatch {
+  username: string;
+  displayName: string;
+}
+
 export interface OwnerPage {
   owner: Owner & { displayName: string; role?: BandRole };
   members?: BandMember[];

@@ -1,6 +1,6 @@
 # Username lookup when adding band members
 
-Status: in progress. Phase 1 is in this branch.
+Status: in progress. Phases 1 and 2 are in this branch.
 
 ## Goal
 
@@ -33,7 +33,17 @@ Tested in `api.test.ts`: by username, case-insensitively, and by a later word of
 display name; never by email; members and disabled accounts left out; wildcards literal;
 at most 8; members, fans and outsiders refused.
 
-### 2. The dropdown
+### 2. The dropdown: done
+
+- `components/UserLookup.tsx`: a username field that suggests accounts as you type, built on the WAI-ARIA combobox pattern (`role="combobox"`, a `listbox` popup, `aria-activedescendant`, and a polite live region that announces the number of matches).
+  - It asks once typing pauses for 150ms. Each keystroke aborts the previous request, so a slow answer for "mo" never lands after "mor". The earlier list stays up while the next one loads, so it doesn't flicker.
+  - Each row shows the username, then the display name, with the typed part in bold.
+  - ↑/↓ move, Enter picks the highlighted account, and a second Enter submits. Esc closes the list, and a second Esc clears the field. Click picks.
+  - "No account matches" shows when nothing does.
+  - It stays a free-text field. Picking only fills in the exact username, which the server checks as before.
+- The band page's add field uses it, and is now labelled "Add someone who has an account". `useAccountMatches` is exported for the invite nudge.
+
+Checked in headless Chrome: typing `mor` lists morena, morgan and alex (display name "Alex Morgan"); arrows move the highlight; Enter picks; a second Enter adds; the new member then drops out of the results; and existing members are never offered.
 
 ### 3. Invite-card nudge
 

@@ -5,6 +5,7 @@ import { useAuth } from '../auth.js';
 import { timeUntil } from '../format.js';
 import type { BandMember, BandRole, Invite, OwnerPage as OwnerData } from '../types.js';
 import { SongGrid } from './Songs.js';
+import { UserLookup } from '../components/UserLookup.js';
 
 const ROLES: readonly BandRole[] = ['manager', 'member', 'fan'];
 
@@ -202,12 +203,12 @@ function AddMemberForm({
     });
   };
   return (
-    <form onSubmit={submit} style={{ marginTop: 16 }}>
+    <form onSubmit={submit} className="add-member">
       <div className="field">
-        <label htmlFor="add-member">Add someone by exact username</label>
-        <input id="add-member" value={username} onChange={event => setUsername(event.target.value)} required />
+        <label htmlFor="add-member">Add someone who has an account</label>
+        <UserLookup id="add-member" band={band} value={username} onChange={setUsername} />
       </div>
-      <div style={{ display: 'flex', gap: 8 }}>
+      <div className="form-row">
         <RoleSelect label="Role for the new member" value={role} onChange={setRole} />
         <button type="submit" className="btn btn--primary">
           Add

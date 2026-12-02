@@ -12,6 +12,7 @@ import type {
   Song,
   SongDiff,
   User,
+  UserMatch,
   Version
 } from './types.js';
 
@@ -133,6 +134,13 @@ export const api = {
       ...json({ name }),
       method: 'PATCH'
     }),
+
+  /** Accounts matching `q` that could be added to the band (managers only). */
+  findBandCandidates: (slug: string, q: string, signal?: AbortSignal) =>
+    request<{ users: UserMatch[] }>(
+      `/api/bands/${encodeURIComponent(slug)}/candidates?q=${encodeURIComponent(q)}`,
+      { signal }
+    ),
 
   addBandMember: (slug: string, username: string, role: BandRole) =>
     request<{ members: BandMember[] }>(
