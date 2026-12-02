@@ -1,6 +1,6 @@
 # Username lookup when adding band members
 
-Status: in progress. Phases 1 and 2 are in this branch.
+Status: done. All three phases are in this branch.
 
 ## Goal
 
@@ -45,7 +45,13 @@ at most 8; members, fans and outsiders refused.
 
 Checked in headless Chrome: typing `mor` lists morena, morgan and alex (display name "Alex Morgan"); arrows move the highlight; Enter picks; a second Enter adds; the new member then drops out of the results; and existing members are never offered.
 
-### 3. Invite-card nudge
+### 3. Invite-card nudge: done
+
+- The card is now titled "Invite someone without an account", with a line saying it makes a sign-up link and that people who already have an account are added above.
+- If its "Who is it for?" text matches accounts (the same lookup, up to three), a note under it says "Already have an account? Add them instead of sending a link", with an **Add morgan**-style button for each match. A button fills in the add-member field, focuses it and clears the label. The invite still works if none of them is the right person.
+- To make that possible, the add-member field's text is held by `OwnerPage` rather than the form.
+
+Checked in headless Chrome: typing `mor` as the label offers morena, morgan and alex; **Add morgan** fills and focuses the add field. Checked in dark and light, and at 800px (no sideways overflow; the list stays inside the window).
 
 ## Skipped (not asked for)
 

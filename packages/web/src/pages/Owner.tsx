@@ -1,11 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useAuth } from '../auth.js';
 import { timeUntil } from '../format.js';
 import type { BandMember, BandRole, Invite, OwnerPage as OwnerData } from '../types.js';
 import { SongGrid } from './Songs.js';
-import { UserLookup } from '../components/UserLookup.js';
+import { UserLookup, useAccountMatches } from '../components/UserLookup.js';
 
 const ROLES: readonly BandRole[] = ['manager', 'member', 'fan'];
 
@@ -38,6 +38,9 @@ export function OwnerPage() {
   const [invites, setInvites] = useState<Invite[]>([]);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
+  // Held here so the invite card's "Add instead" can fill in the add-member field.
+  const [adding, setAdding] = useState('');
+  const addRef = useRef<HTMLInputElement | null>(null);
 
   const isManager = data?.owner.kind === 'band' && data.owner.role === 'manager';
 
@@ -158,7 +161,16 @@ export function OwnerPage() {
                   </div>
                 ))}
               </div>
-              {isManager && <AddMemberForm band={who.name} onAdded={setMembers} attempt={attempt} />}
+              {isManager && (
+                <AddMemberForm
+                  band={who.name}
+                  username={adding}
+                  setUsername={setAdding}
+                  inputRef={addRef}
+                  onAdded={setMembers}
+                  attempt={attempt}
+                />
+              )}
             </div>
             {isManager && (
               <>
@@ -172,7 +184,17 @@ export function OwnerPage() {
                     )
                   }
                 />
-                <BandInvites band={who.name} invites={invites} reload={loadInvites} attempt={attempt} />
+                <BandInvites
+                  band={who.name}
+                  invites={invites}
+                  reload={loadInvites}
+                  attempt={attempt}
+                  onAddInstead={username => {
+                    setAdding(username);
+                    addRef.current?.scrollIntoView({ block: 'center' });
+                    addRef.current?.focus();
+                  }}
+                />
               </>
             )}
           </div>
@@ -186,14 +208,19 @@ type Attempt = (action: () => Promise<void>) => Promise<void>;
 
 function AddMemberForm({
   band,
+  username,
+  setUsername,
+  inputRef,
   onAdded,
   attempt
 }: {
   band: string;
+  username: string;
+  setUsername: (username: string) => void;
+  inputRef: Ref<HTMLInputElement>;
   onAdded: (members: BandMember[]) => void;
   attempt: Attempt;
 }) {
-  const [username, setUsername] = useState('');
   const [role, setRole] = useState<BandRole>('member');
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -206,7 +233,13 @@ function AddMemberForm({
     <form onSubmit={submit} className="add-member">
       <div className="field">
         <label htmlFor="add-member">Add someone who has an account</label>
-        <UserLookup id="add-member" band={band} value={username} onChange={setUsername} />
+        <UserLookup
+          id="add-member"
+          band={band}
+          value={username}
+          onChange={setUsername}
+          inputRef={inputRef}
+        />
       </div>
       <div className="form-row">
         <RoleSelect label="Role for the new member" value={role} onChange={setRole} />
@@ -254,14 +287,19 @@ function BandInvites({
   band,
   invites,
   reload,
-  attempt
+  attempt,
+  onAddInstead
 }: {
   band: string;
   invites: Invite[];
   reload: () => Promise<void>;
   attempt: Attempt;
+  onAddInstead: (username: string) => void;
 }) {
   const [label, setLabel] = useState('');
+  // An invite link only helps someone without an account; if the name given here
+  // matches accounts, the person may already have one.
+  const existing = useAccountMatches(band, label)?.slice(0, 3) ?? [];
   const [role, setRole] = useState<BandRole>('member');
   const [link, setLink] = useState('');
   const submit = (event: FormEvent) => {
@@ -274,13 +312,43 @@ function BandInvites({
   };
   return (
     <div className="card" style={{ marginTop: 16 }}>
-      <h2 className="panel-title">Invite someone new</h2>
+      <h2 className="panel-title">Invite someone without an account</h2>
+      <p className="card__hint">
+        Makes a sign-up link to send them. Anyone who already has an account is added above.
+      </p>
       <form onSubmit={submit}>
         <div className="field">
           <label htmlFor="band-invite-label">Who is it for? (optional)</label>
-          <input id="band-invite-label" value={label} onChange={event => setLabel(event.target.value)} />
+          <input
+            id="band-invite-label"
+            value={label}
+            onChange={event => setLabel(event.target.value)}
+            aria-describedby={existing.length > 0 ? 'band-invite-existing' : undefined}
+          />
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        {existing.length > 0 && (
+          <div id="band-invite-existing" className="account-nudge" role="status">
+            <p>Already have an account? Add them instead of sending a link:</p>
+            <ul>
+              {existing.map(match => (
+                <li key={match.username}>
+                  <button
+                    type="button"
+                    className="btn btn--small"
+                    onClick={() => {
+                      onAddInstead(match.username);
+                      setLabel('');
+                    }}
+                  >
+                    Add {match.username}
+                  </button>
+                  <span>{match.displayName}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="form-row">
           <RoleSelect label="Role for the invitee" value={role} onChange={setRole} />
           <button type="submit" className="btn btn--primary">
             Create invite link

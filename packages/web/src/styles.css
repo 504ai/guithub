@@ -802,6 +802,29 @@ select {
 .lookup__hit { background: none; color: inherit; font-weight: 700; }
 .lookup__empty { padding: 7px 10px; color: var(--text-dim); font-size: 13px; }
 
+.card__hint { margin: -4px 0 14px; color: var(--text-dim); font-size: 13px; }
+
+/* The invite card's "already has an account?" nudge. */
+.account-nudge {
+  margin: -4px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  font-size: 13px;
+}
+.account-nudge p { margin: 0 0 8px; color: var(--text); }
+.account-nudge ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.account-nudge li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account-nudge li span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
