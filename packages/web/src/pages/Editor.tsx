@@ -46,6 +46,8 @@ import { ApiError, api } from '../api.js';
 import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { Tool } from '../components/Tool.js';
+import { StavesToggle } from '../components/StavesToggle.js';
+import { applyStaves, canShowTab, useStaves } from '../staves.js';
 import { applyScoreTheme, useTheme } from '../theme.js';
 
 type Cursor = NotePosition;
@@ -161,6 +163,14 @@ function stringLines(beat: alphaTab.rendering.BeatBounds): number[] {
 }
 
 /**
+ * A beat's bounds on its tablature stave. With notation shown too, alphaTab registers the
+ * beat once per stave, notation first, so the tab stave's bounds are the last ones.
+ */
+function tabBounds(api: alphaTab.AlphaTabApi, beat: alphaTab.model.Beat): alphaTab.rendering.BeatBounds | null {
+  return api.renderer.boundsLookup?.findBeats(beat)?.at(-1) ?? null;
+}
+
+/**
  * Click-and-type tab editor. Every edit runs a core operation on a fresh copy of the
  * score and stores the resulting alphaTex, so undo is a list of texts and what is shown
  * is exactly what will be saved.
@@ -180,6 +190,7 @@ export function EditorPage() {
   const [history, setHistory] = useState<{ texts: string[]; index: number }>({ texts: [], index: 0 });
   const [score, setScore] = useState<alphaTab.model.Score | null>(null);
   const [trackIndex, setTrackIndex] = useState(0);
+  const [staves, setStaves] = useStaves();
   const [cursor, setCursor] = useState<Cursor>({ track: 0, staff: 0, bar: 0, voice: 0, beat: 0, string: 1 });
   const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -232,7 +243,8 @@ export function EditorPage() {
         fontDirectory: `${import.meta.env.BASE_URL}font/`,
         includeNoteBounds: true
       },
-      display: { layoutMode: alphaTab.LayoutMode.Page, staveProfile: alphaTab.StaveProfile.Tab, scale: 1 },
+      // Default follows each staff's own flags, which applyStaves sets from the Show choice.
+      display: { layoutMode: alphaTab.LayoutMode.Page, staveProfile: alphaTab.StaveProfile.Default, scale: 1 },
       // Scrolling follows playback only while playing (PlayerBar's usePlaybackScroll).
       player: playerSettings
     });
@@ -263,17 +275,13 @@ export function EditorPage() {
         return;
       }
       setScore(fresh);
-      // A drum track has no tablature staff, so the Tab profile leaves it with no staff at all.
-      const profile = fresh.tracks[trackIndex]?.isPercussion ? alphaTab.StaveProfile.Score : alphaTab.StaveProfile.Tab;
-      if (atApi.settings.display.staveProfile !== profile) {
-        atApi.settings.display.staveProfile = profile;
-        atApi.updateSettings();
-      }
+      // Only the drawn copy changes: edits re-read the text, so nothing here is saved.
+      applyStaves(fresh, staves);
       atApi.renderScore(fresh, [trackIndex], { reuseViewport: true });
     }, history.index === 0 && !score ? 0 : RENDER_DELAY_MS);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, atApi, trackIndex]);
+  }, [text, atApi, trackIndex, staves]);
 
   // Keep unsaved edits across a reload, and warn before leaving with them.
   useEffect(() => {
@@ -296,10 +304,15 @@ export function EditorPage() {
   const drawCursor = useCallback(() => {
     if (!atApi?.score) return setBox(null);
     const beat = beatAt(atApi.score, cursor);
-    const bounds = beat ? atApi.renderer.boundsLookup?.findBeat(beat) : null;
+    const bounds = beat ? tabBounds(atApi, beat) : null;
     if (!bounds) return setBox(null);
     const note = bounds.notes?.find(n => n.note.string === cursor.string)?.noteHeadBounds;
     if (note) return setBox({ x: note.x, y: note.y, w: note.w, h: note.h });
+    if (!beat!.voice.bar.staff.showTablature) {
+      // Notation only, and nothing on this string yet: a narrow column over the beat.
+      const { y, h } = bounds.barBounds.visualBounds;
+      return setBox({ x: bounds.onNotesX - 5, y, w: 10, h });
+    }
     const lines = stringLines(bounds);
     const y = lines[cursor.string];
     // The size of a one-digit fret, which is about a line gap tall and 0.6 of that wide.
@@ -377,8 +390,11 @@ export function EditorPage() {
     };
     mount?.addEventListener('mousedown', track, true);
     const offBeat = atApi.beatMouseDown.on(beat => {
-      const bounds = atApi.renderer.boundsLookup?.findBeat(beat);
-      const lines = bounds ? stringLines(bounds) : null;
+      // Only a click on the tab stave says which string; on the notation keep the string.
+      const bounds = beat.voice.bar.staff.showTablature ? tabBounds(atApi, beat) : null;
+      const bar = bounds?.barBounds.visualBounds;
+      const onTab = bar && mouseY >= bar.y - bar.h / 4 && mouseY <= bar.y + bar.h * 1.25;
+      const lines = bounds && onTab ? stringLines(bounds) : null;
       let string: number | undefined;
       lines?.forEach((y, s) => {
         if (s > 0 && (string === undefined || Math.abs(y - mouseY) < Math.abs(lines[string]! - mouseY))) string = s;
@@ -565,6 +581,10 @@ export function EditorPage() {
       ? ` · bar is ${fill.actual > fill.expected ? 'too long' : 'too short'} for its time signature`
       : '';
 
+  const cursorStaff = score?.tracks[cursor.track]?.staves[cursor.staff];
+  const tabPossible = !cursorStaff || canShowTab(cursorStaff);
+  const tabShown = staves.tab && tabPossible;
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if ((event.target as HTMLElement).closest('input, textarea, select, dialog')) return;
     const mod = event.ctrlKey || event.metaKey;
@@ -581,7 +601,8 @@ export function EditorPage() {
       window.clearTimeout(d.timer);
       d.text += event.key;
       // Show the fret now; the real render takes about a second on a long song.
-      const at = box;
+      // The overlay is a fret number on the tab line; with tab hidden the render alone shows it.
+      const at = tabShown ? box : null;
       const label = d.text;
       if (at) setPending(p => [...p.filter(o => o.x !== at.x || o.y !== at.y), { ...at, label, bar: cursor.bar }]);
       const commit = () => {
@@ -821,6 +842,7 @@ export function EditorPage() {
             </Tool>
           </div>
         }
+        left={<StavesToggle staves={staves} onChange={setStaves} tabUnavailable={!tabPossible} />}
         right={
           <div className="inspector">
             <p className="inspector__position" aria-live="polite">

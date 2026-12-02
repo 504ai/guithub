@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import { applyScoreTheme, useTheme } from '../theme.js';
 import { playerSettings } from './PlayerBar.js';
+import { applyStaves, type Staves } from '../staves.js';
 
 /** How one bar should be marked up in the rendered score. */
 export interface BarHighlight {
@@ -20,7 +21,8 @@ export interface TabViewerProps {
   /** Zero-based bar index to highlight. */
   readonly highlights?: ReadonlyMap<number, BarHighlight>;
   readonly onBarClick?: (bar: number) => void;
-  readonly showNotation?: boolean;
+  /** Which staves to draw. Unset draws what the file asks for (Compare, Blame). */
+  readonly staves?: Staves;
   /** Turns on alphaTab's player. The page draws the controls, with onPlayerApi. */
   readonly playable?: boolean;
   /**
@@ -50,7 +52,7 @@ export function TabViewer({
   trackIndex = null,
   highlights,
   onBarClick,
-  showNotation = true,
+  staves,
   playable = false,
   onPlayerApi
 }: TabViewerProps) {
@@ -61,6 +63,10 @@ export function TabViewer({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState('');
   const [playerApi, setPlayerApi] = useState<alphaTab.AlphaTabApi | null>(null);
+  // Read when a score loads; a later change re-engraves the score already loaded.
+  const stavesRef = useRef(staves);
+  stavesRef.current = staves;
+  const chooseStaves = staves !== undefined;
 
   const ready = status === 'ready' ? playerApi : null;
   useEffect(() => {
@@ -85,9 +91,8 @@ export function TabViewer({
       },
       display: {
         layoutMode: alphaTab.LayoutMode.Page,
-        staveProfile: showNotation
-          ? alphaTab.StaveProfile.ScoreTab
-          : alphaTab.StaveProfile.Tab,
+        // Default follows each staff's own flags, which applyStaves sets from the choice.
+        staveProfile: chooseStaves ? alphaTab.StaveProfile.Default : alphaTab.StaveProfile.ScoreTab,
         scale: 0.9
       },
       // Even with the player off, alphaTab scrolls the page to its cursor once a score
@@ -123,14 +128,18 @@ export function TabViewer({
       setStatus('error');
       setErrorMessage(error instanceof Error ? error.message : 'Could not render this tab.');
     });
-    api.scoreLoaded.on(() => setStatus('ready'));
+    api.scoreLoaded.on(score => {
+      // scoreLoaded fires before the first render, so the choice applies from the start.
+      if (stavesRef.current) applyStaves(score, stavesRef.current);
+      setStatus('ready');
+    });
 
     return () => {
       apiRef.current = null;
       setPlayerApi(null);
       api.destroy();
     };
-  }, [showNotation, playable]);
+  }, [chooseStaves, playable]);
 
   // Load (or reload) the score whenever the source file changes.
   useEffect(() => {
@@ -166,6 +175,15 @@ export function TabViewer({
     api.updateSettings();
     if (api.score) api.render();
   }, [theme, status]);
+
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!api?.score || !staves) return;
+    applyStaves(api.score, staves);
+    api.render();
+    // Only on a change of choice: a load applies it in scoreLoaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staves?.notation, staves?.tab]);
 
   // Track selection is applied to the already-loaded score, avoiding a refetch.
   useEffect(() => {

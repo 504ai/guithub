@@ -6,6 +6,8 @@ import { TabViewer } from '../components/TabViewer.js';
 import { PlayerBar } from '../components/PlayerBar.js';
 import { Menu } from '../components/Menu.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
+import { StavesToggle } from '../components/StavesToggle.js';
+import { useStaves } from '../staves.js';
 import { exactTime, formatTuning, initials, relativeTime } from '../format.js';
 import { useAuthorColor } from '../authors.js';
 import type * as alphaTab from '@coderline/alphatab';
@@ -26,6 +28,7 @@ export function SongPage() {
   const [notice, setNotice] = useState('');
   const [playerApi, setPlayerApi] = useState<alphaTab.AlphaTabApi | null>(null);
   const colorFor = useAuthorColor(versions);
+  const [staves, setStaves] = useStaves();
 
   const selected = searchParams.get('v') ?? versions[0]?.commit ?? null;
 
@@ -210,7 +213,14 @@ export function SongPage() {
           )}
         </>
       }
-      left={tracksRail || undefined}
+      left={
+        versions.length > 0 ? (
+          <>
+            <StavesToggle staves={staves} onChange={setStaves} />
+            {tracksRail}
+          </>
+        ) : undefined
+      }
       right={historyRail || undefined}
     >
       {notice && (
@@ -240,6 +250,7 @@ export function SongPage() {
             key={selected}
             fileUrl={api.scoreUrl(slug, selected)}
             trackIndex={trackIndex}
+            staves={staves}
             playable
             onPlayerApi={setPlayerApi}
           />
