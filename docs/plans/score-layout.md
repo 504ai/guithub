@@ -68,7 +68,7 @@ Checked in headless Chrome at 1440 and 1280px:
 - arrows move the cursor, typing a fret applies it and enables Save, and Ctrl+Z undoes it
 - `?` opens the shortcuts, an `H` typed inside them doesn't edit, and Esc closes them and returns focus to the tab
 - the rail's fields and track list show the cursor's bar and track
-- with playback started, the page follows, and the playing row's top sits 16px under the pinned bar
+- with playback started on the song page, the page follows, and the playing row's top sits 16px under the pinned bar. This was first claimed for the editor too, but it wasn't measured there, and the editor was in fact wrong (see Review fixes)
 
 ### 3. Compare and blame: done
 
@@ -88,6 +88,18 @@ Checked in headless Chrome at 1440 and 800px (no sideways overflow on any page):
 - a rail jump to bar 14 lands at the bar's edge
 - side by side fills the width
 - blame's age key matches the bar tints
+
+## Review fixes (#16)
+
+From jmteachw's review:
+
+1. **The editor followed playback with the playing row under the bar.** `usePlaybackScroll` was called in the editor's own body, outside the `StickyOffsetContext` its `ScoreLayout` provides, so it read a height of 0. `scroll-padding-top` doesn't help, because alphaTab scrolls with `element.scrollTo`. `PlayerBar`, which sits in the pinned bar on every page, now calls the hook, and `playerSettings` starts with scrolling off. Measured: in the editor the playing row now sits at 109px under a 93px bar.
+2. **Play was silent after switching versions on the song page.** The `PlayerBar` outlived each version's alphaTab instance and still thought the sounds were loaded. It is now keyed by version. Checked: play, pick an older version, Play plays.
+3. **Two quick jumps on Compare fought.** A second jump now ends the first one's follower. Checked: Bar 18 then Bar 16 within 300ms lands on Bar 16.
+4. `TabViewer`'s own `PlayerBar` branch was dead and is gone.
+5. `ScoreLayout` sets `--sticky-h` through `style`.
+
+Main (#18 drums in the editor, #19 screenshots rule) was merged in first; it merged cleanly.
 
 ## Skipped (not asked for)
 
