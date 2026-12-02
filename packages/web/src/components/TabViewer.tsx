@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import { applyScoreTheme, useTheme } from '../theme.js';
-import { PlayerBar, playerSettings } from './PlayerBar.js';
+import { playerSettings } from './PlayerBar.js';
 
 /** How one bar should be marked up in the rendered score. */
 export interface BarHighlight {
@@ -21,8 +21,13 @@ export interface TabViewerProps {
   readonly highlights?: ReadonlyMap<number, BarHighlight>;
   readonly onBarClick?: (bar: number) => void;
   readonly showNotation?: boolean;
-  /** Shows play controls. The soundfont downloads on the first press of Play. */
+  /** Turns on alphaTab's player. The page draws the controls, with onPlayerApi. */
   readonly playable?: boolean;
+  /**
+   * Receives the viewer's alphaTab instance once the score is ready (null before and
+   * after), so the page can put a PlayerBar for it in its pinned bar.
+   */
+  readonly onPlayerApi?: (api: alphaTab.AlphaTabApi | null) => void;
 }
 
 interface Overlay {
@@ -46,7 +51,8 @@ export function TabViewer({
   highlights,
   onBarClick,
   showNotation = true,
-  playable = false
+  playable = false,
+  onPlayerApi
 }: TabViewerProps) {
   const { theme } = useTheme();
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -55,6 +61,13 @@ export function TabViewer({
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState('');
   const [playerApi, setPlayerApi] = useState<alphaTab.AlphaTabApi | null>(null);
+
+  const ready = status === 'ready' ? playerApi : null;
+  useEffect(() => {
+    if (!onPlayerApi) return;
+    onPlayerApi(ready);
+    return () => onPlayerApi(null);
+  }, [onPlayerApi, ready]);
 
   // One alphaTab instance per mounted viewer, torn down on unmount.
   useEffect(() => {
@@ -77,7 +90,9 @@ export function TabViewer({
           : alphaTab.StaveProfile.Tab,
         scale: 0.9
       },
-      player: playable ? playerSettings : { enablePlayer: false }
+      // Even with the player off, alphaTab scrolls the page to its cursor once a score
+      // loads; a viewer that can't play has nothing to follow.
+      player: playable ? playerSettings : { enablePlayer: false, scrollMode: alphaTab.ScrollMode.Off }
     });
     applyScoreTheme(api.settings, theme);
     api.updateSettings();
@@ -165,7 +180,6 @@ export function TabViewer({
 
   return (
     <div className="tab-viewer">
-      {playable && status === 'ready' && <PlayerBar api={playerApi} />}
       {status === 'loading' && <p className="tab-viewer__status">Rendering…</p>}
       {status === 'error' && (
         <p className="tab-viewer__status tab-viewer__status--error">{errorMessage}</p>

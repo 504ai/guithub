@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Tool } from './Tool.js';
+import { StickyOffsetContext } from './ScoreLayout.js';
 import * as alphaTab from '@coderline/alphatab';
 
 const SOUNDFONT_URL = `${import.meta.env.BASE_URL}soundfont/sonivox.sf2`;
@@ -12,10 +13,40 @@ export const playerSettings = {
   enablePlayer: true,
   enableCursor: true,
   enableUserInteraction: false,
-  // Following playback puts the playing row this far below the window top, clear of the
-  // sticky top bar (~57 px) with room to spare. shortcut: fixed, assumes the bar doesn't wrap.
-  scrollOffsetY: -100
+  // Off until something plays; PlayerBar's usePlaybackScroll turns it on while playing.
+  scrollMode: alphaTab.ScrollMode.Off
 } as const;
+
+/**
+ * How the page follows playback. PlayerBar calls this, not the pages: it sits in the
+ * pinned bar, inside ScoreLayout's StickyOffsetContext, so it reads the bar's real height.
+ * A page calling it from its own body is outside that provider and would read 0.
+ *
+ * alphaTab scrolls to its cursor whenever it moves, including when a score loads or the
+ * editor re-renders after an edit, which would yank the page away from the reader, so
+ * following is on only while playing. The offset keeps the playing row clear of the
+ * pinned bar, whose height changes as it wraps. alphaTab scrolls with element.scrollTo,
+ * which ignores scroll-padding, so the offset is the only thing keeping it clear.
+ */
+function usePlaybackScroll(api: alphaTab.AlphaTabApi | null): void {
+  const pinned = useContext(StickyOffsetContext);
+
+  useEffect(() => {
+    if (!api) return;
+    api.settings.player.scrollOffsetY = -(pinned + 16);
+    api.updateSettings();
+  }, [api, pinned]);
+
+  useEffect(() => {
+    if (!api) return;
+    const follow = (on: boolean): void => {
+      api.settings.player.scrollMode = on ? alphaTab.ScrollMode.Continuous : alphaTab.ScrollMode.Off;
+      api.updateSettings();
+    };
+    follow(false);
+    return api.playerStateChanged.on(e => follow(e.state === alphaTab.synth.PlayerState.Playing));
+  }, [api]);
+}
 
 const SPEEDS = [0.5, 0.75, 1, 1.25] as const;
 
@@ -34,6 +65,7 @@ export function PlayerBar({
   /** Receives the play/pause action, for a keyboard shortcut elsewhere on the page. */
   toggleRef?: React.MutableRefObject<(() => void) | null>;
 }) {
+  usePlaybackScroll(api);
   const [soundFont, setSoundFont] = useState<'none' | 'loading' | 'ready' | 'failed'>('none');
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
