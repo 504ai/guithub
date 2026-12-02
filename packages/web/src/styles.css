@@ -540,16 +540,16 @@ select {
 .player-bar__field { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 14px; }
 .player-bar__error { color: var(--banner-error-text); font-size: 14px; }
 /* alphaTab's playback cursor elements. */
-.at-cursor-bar { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* As in Guitar Pro, a line follows playback and the bar isn't tinted. visibility, not
+   display: alphaTab scrolls to a playback cursor that has no position. */
+.at-cursor-bar { visibility: hidden; }
 .at-cursor-beat { background: var(--accent); width: 3px; }
 .at-highlight * { fill: var(--accent); stroke: var(--accent); }
 
 /* Editor */
 .editor__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .editor__cursor { position: absolute; border: 2px solid var(--accent); border-radius: 2px; background: color-mix(in srgb, var(--accent) 25%, transparent); pointer-events: none; }
-/* As in Guitar Pro: a line follows playback, the string cursor shows the rest of the time. */
-/* visibility, not display: alphaTab scrolls to a playback cursor that has no position. */
-.editor .at-cursor-bar,
+/* The string cursor stands in for the playback line while not playing. */
 .editor:not(.editor--playing) .at-cursor-beat,
 .editor--playing .editor__cursor { visibility: hidden; }
 .editor .tab-viewer__surface:focus { outline: none; }
