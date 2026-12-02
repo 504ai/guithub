@@ -199,7 +199,6 @@ export function EditorPage() {
   const renderedText = useRef('');
   /** Frets typed but not yet rendered, drawn over the score where they will appear. */
   const [pending, setPending] = useState<{ x: number; y: number; w: number; h: number; label: string; bar: number }[]>([]);
-  const playToggle = useRef<(() => void) | null>(null);
 
   // Load the newest version (an old song is converted on the server first).
   useEffect(() => {
@@ -604,10 +603,6 @@ export function EditorPage() {
     }
     const handled = (() => {
       switch (true) {
-        // Only on the tab itself: on a focused button, Space already presses that button.
-        case event.key === ' ' && event.target === surfaceRef.current:
-          playToggle.current?.();
-          return true;
         case event.key === '?':
           helpRef.current?.showModal();
           return true;
@@ -719,7 +714,6 @@ export function EditorPage() {
         controls={
           <PlayerBar
             api={atApi}
-            toggleRef={playToggle}
             beforePlay={() => {
               // alphaTab regenerates MIDI only on load; after edits, rebuild it before playing.
               if (midiStale.current && atApi) {

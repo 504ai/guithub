@@ -51,19 +51,19 @@ function usePlaybackScroll(api: alphaTab.AlphaTabApi | null): void {
 const SPEEDS = [0.5, 0.75, 1, 1.25] as const;
 
 /**
- * Play/pause, stop, speed, metronome and loop for one alphaTab instance.
+ * Play/pause, stop, speed, metronome and loop for one alphaTab instance, plus the playback
+ * behaviour every score page shares: Space plays/pauses, clicking a beat starts playback
+ * there (or jumps to it while playing), and the page follows playback only while playing.
+ * Put new playback behaviour here, not in a page, so the viewer and editor stay alike.
  * `beforePlay` runs right before each start of playback: the editor rebuilds MIDI after
  * edits there (alphaTab only does so on load) and moves the start to its cursor.
  */
 export function PlayerBar({
   api,
-  beforePlay,
-  toggleRef
+  beforePlay
 }: {
   api: alphaTab.AlphaTabApi | null;
   beforePlay?: () => void;
-  /** Receives the play/pause action, for a keyboard shortcut elsewhere on the page. */
-  toggleRef?: React.MutableRefObject<(() => void) | null>;
 }) {
   usePlaybackScroll(api);
   const [soundFont, setSoundFont] = useState<'none' | 'loading' | 'ready' | 'failed'>('none');
@@ -75,18 +75,27 @@ export function PlayerBar({
   // The newest beforePlay, for a start that waits for the sounds to load.
   const beforePlayRef = useRef(beforePlay);
   beforePlayRef.current = beforePlay;
+  // The beat last clicked, where the next start of playback begins.
+  const startBeat = useRef<alphaTab.model.Beat | null>(null);
+  const playPauseRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!api) return;
     const offState = api.playerStateChanged.on(e =>
       setPlaying(e.state === alphaTab.synth.PlayerState.Playing)
     );
+    const offBeat = api.beatMouseDown.on(beat => {
+      // While playing, a click only jumps; remembering it would undo a later pause on resume.
+      if (api.playerState !== alphaTab.synth.PlayerState.Playing) startBeat.current = beat;
+      seek(api, beat);
+    });
     // playerReady, not soundFontLoaded: it fires once both the sounds and the MIDI are in.
     const offLoaded = api.playerReady.on(() => setSoundFont('ready'));
     // alphaTab has no soundfont-specific failure event on the API; an error mid-load is that.
     const offFailed = api.error.on(() => setSoundFont(s => (s === 'loading' ? 'failed' : s)));
     return () => {
       offState();
+      offBeat();
       offLoaded();
       offFailed();
     };
@@ -96,11 +105,33 @@ export function PlayerBar({
   useEffect(() => {
     if (!api || !wantPlay || soundFont !== 'ready') return;
     setWantPlay(false);
-    beforePlayRef.current?.();
-    api.play();
+    start(api);
   }, [api, wantPlay, soundFont]);
 
-  if (!api) return null;
+  // Space plays and pauses, except where it types or presses something.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== ' ' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if ((event.target as HTMLElement).closest?.('button, a, input, select, textarea, [contenteditable]')) return;
+      event.preventDefault();
+      if (!event.repeat) playPauseRef.current?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const start = (api: alphaTab.AlphaTabApi): void => {
+    // Before the first Play the MIDI may not be in yet, so apply the clicked start now.
+    if (startBeat.current) seek(api, startBeat.current);
+    startBeat.current = null;
+    beforePlayRef.current?.();
+    api.play();
+  };
+
+  if (!api) {
+    playPauseRef.current = null;
+    return null;
+  }
 
   const playPause = (): void => {
     if (playing) {
@@ -108,8 +139,7 @@ export function PlayerBar({
       return;
     }
     if (soundFont === 'ready') {
-      beforePlay?.();
-      api.play();
+      start(api);
       return;
     }
     setWantPlay(true);
@@ -119,7 +149,7 @@ export function PlayerBar({
     }
   };
 
-  if (toggleRef) toggleRef.current = soundFont === 'loading' ? null : playPause;
+  playPauseRef.current = soundFont === 'loading' ? null : playPause;
 
   return (
     <div className="player-bar" role="group" aria-label="Playback">
@@ -131,7 +161,13 @@ export function PlayerBar({
       >
         {soundFont === 'loading' ? '…' : playing ? '⏸︎' : '▶︎'}
       </Tool>
-      <Tool name="Stop" onClick={() => api.stop()}>
+      <Tool
+        name="Stop"
+        onClick={() => {
+          startBeat.current = null;
+          api.stop();
+        }}
+      >
         ⏹{'︎'}
       </Tool>
       <select
@@ -175,4 +211,13 @@ export function PlayerBar({
       )}
     </div>
   );
+}
+
+/** Moves playback to the start of a beat. */
+function seek(api: alphaTab.AlphaTabApi, beat: alphaTab.model.Beat): void {
+  const tick = api.tickCache?.getBeatStart(beat);
+  // alphaTab answers 0 for a beat its MIDI doesn't know (one drawn after an edit, before
+  // the editor rebuilds the MIDI); only the song's first beat really starts at 0.
+  if (tick === undefined || (tick === 0 && (beat.voice.bar.index > 0 || beat.index > 0))) return;
+  api.tickPosition = tick;
 }
