@@ -263,6 +263,15 @@ export function EditorPage() {
   useEffect(() => {
     if (!text || !atApi) return;
     const timer = window.setTimeout(() => {
+      // Only the track (or the Show choice) changed: draw from the score alphaTab already
+      // has, as the song page does. renderScore with a new score object would reload the
+      // MIDI and so stop playback.
+      const current = atApi.score?.tracks[trackIndex];
+      if (text === renderedText.current && current) {
+        applyStaves(current.score, staves);
+        atApi.renderTracks([current], { reuseViewport: true });
+        return;
+      }
       // apply already parsed this text to check it; reuse that instead of parsing again.
       const fresh = parsed.current?.text === text ? parsed.current.score : importAlphaTex(text);
       parsed.current = null;
