@@ -1,0 +1,47 @@
+# Username lookup when adding band members
+
+Status: in progress. Phase 1 is in this branch.
+
+## Goal
+
+Issue #20. To add someone to a band, a manager has to know their exact username, and
+the **Invite someone new** card, which makes a sign-up link for someone without an
+account, is easy to mistake for a way to invite an existing account.
+
+The add-member field should suggest accounts as you type, and the invite card should
+point out when the person it is for already has an account.
+
+## Decisions (from the user)
+
+| Question | Answer |
+|---|---|
+| Who can be found | Any account. A band manager types 2+ characters and sees up to 8 matches by username or display name, never email. The site is invite-only, so every account is a vetted person |
+| Invite card | Also nudge: say the link is for people without an account, and if its "Who is it for?" text matches an account, offer to add them instead |
+
+Every other place that takes a username already offers a choice: Transfer is a list of
+your own bands, and an admin issues resets from the account list.
+
+## Phases
+
+### 1. Server lookup: done
+
+- `searchUsers` (`server/src/auth.ts`): accounts whose username, or a word of whose display name, starts with the query. The exact username comes first, then other username matches, then display-name matches. `%` and `_` are literal. Disabled accounts and the band's current members are left out, since neither can be added. Returns username and display name only.
+- `GET /api/bands/:slug/candidates?q=`: managers of that band only (the same 403/404 as every other manager action), so it is a lookup for adding, not a directory. Fewer than 2 characters returns nothing. It has its own rate limit (60 a minute), since it runs as people type.
+- Adding still takes the exact username; the lookup only helps find it.
+
+Tested in `api.test.ts`: by username, case-insensitively, and by a later word of the
+display name; never by email; members and disabled accounts left out; wildcards literal;
+at most 8; members, fans and outsiders refused.
+
+### 2. The dropdown
+
+### 3. Invite-card nudge
+
+## Skipped (not asked for)
+
+- No lookup outside bands, for admins or anyone else.
+- No search by email.
+
+## Risks
+
+- Any band manager can now find out whether an account exists by name. Anyone can start a band, so in effect any signed-in member can. The site is invite-only and only usernames and display names are shown, which are already visible to bandmates. A lookup limited to people you already share a band with was considered, but it couldn't find anyone new to the band's circle.
