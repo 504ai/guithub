@@ -71,3 +71,12 @@ Server env vars (see `packages/server/src/start.ts`): `GUITHUB_DATA_DIR` (defaul
 ## Deployment
 
 `docker compose up -d --build` with `.env` (`GUITHUB_DOMAIN`, `ACME_EMAIL`): app container behind Caddy for TLS. The container runs as uid 1000 and `./data` must be owned by that uid — git refuses repos owned by another user, and `safe.directory` can't help because global git config is disabled. `scripts/backup.sh` writes a git bundle per song plus a DB copy; `scripts/offsite-backup.sh` pushes that with restic (uses a fixed staging path on purpose so retention works).
+
+## Pull requests
+
+Screenshots for changes a user can see in `packages/web`:
+- New feature: "after" screenshots of it in use.
+- Visual bug fix: before (`main`) and after (branch), same song and view.
+- Chores, refactors, non-visual fixes: none.
+
+Use `./data`, with a song from `/fixtures` if needed. Save PNGs to `pr-screenshots/` (gitignored) and list them in the PR description so they can be dragged in.
