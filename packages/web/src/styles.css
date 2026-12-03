@@ -204,6 +204,11 @@ select {
   margin-bottom: 14px;
 }
 
+/* A page that threw while drawing (ErrorBoundary). */
+.page-error { margin-top: 24px; }
+.page-error__title { margin: 0 0 6px; font-size: 18px; }
+.page-error__detail { font-size: 13px; opacity: 0.85; word-break: break-word; }
+
 .notice {
   padding: 10px 14px;
   border-radius: var(--radius);

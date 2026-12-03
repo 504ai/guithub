@@ -1,4 +1,4 @@
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth.js';
 import { ThemeProvider, useTheme } from './theme.js';
 import { LoginPage, MembersPage } from './pages/Auth.js';
@@ -11,6 +11,7 @@ import { EditorPage } from './pages/Editor.js';
 import { NewBandPage, OwnerPage } from './pages/Owner.js';
 import { InvitePage } from './pages/Invite.js';
 import { ResetPage } from './pages/Reset.js';
+import { ErrorBoundary } from './components/ErrorBoundary.js';
 
 export function App() {
   return (
@@ -59,6 +60,7 @@ function MoonIcon() {
 
 function Shell() {
   const { user, loading, signOut } = useAuth();
+  const location = useLocation();
 
   if (loading) return <div className="container">Loading…</div>;
 
@@ -91,21 +93,24 @@ function Shell() {
           Sign out
         </button>
       </nav>
-      <Routes>
-        <Route path="/" element={<SongsPage />} />
-        <Route path="/members" element={user.isAdmin ? <MembersPage /> : <Navigate to="/" replace />} />
-        <Route path="/account" element={<AccountPage />} />
-        <Route path="/invite/:token" element={<Navigate to="/" replace />} />
-        <Route path="/reset/:token" element={<ResetPage />} />
-        <Route path="/bands/new" element={<NewBandPage />} />
-        {/* Static routes above outrank these; reserved names keep owners off them. */}
-        <Route path="/:owner" element={<OwnerPage />} />
-        <Route path="/:owner/:song" element={<SongPage />} />
-        <Route path="/:owner/:song/compare" element={<ComparePage />} />
-        <Route path="/:owner/:song/blame" element={<BlamePage />} />
-        <Route path="/:owner/:song/edit" element={<EditorPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+      {/* Keyed by path: an error on one page doesn't follow the reader to the next. */}
+      <ErrorBoundary key={location.pathname}>
+        <Routes>
+          <Route path="/" element={<SongsPage />} />
+          <Route path="/members" element={user.isAdmin ? <MembersPage /> : <Navigate to="/" replace />} />
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="/invite/:token" element={<Navigate to="/" replace />} />
+          <Route path="/reset/:token" element={<ResetPage />} />
+          <Route path="/bands/new" element={<NewBandPage />} />
+          {/* Static routes above outrank these; reserved names keep owners off them. */}
+          <Route path="/:owner" element={<OwnerPage />} />
+          <Route path="/:owner/:song" element={<SongPage />} />
+          <Route path="/:owner/:song/compare" element={<ComparePage />} />
+          <Route path="/:owner/:song/blame" element={<BlamePage />} />
+          <Route path="/:owner/:song/edit" element={<EditorPage />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </ErrorBoundary>
     </div>
   );
 }
