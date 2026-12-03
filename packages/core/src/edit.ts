@@ -1019,3 +1019,20 @@ export function setTrackVolume(score: Score, trackIndex: number, volume: number)
   }
   track.playbackInfo.volume = volume;
 }
+
+/**
+ * Whether `next` differs from `shown` (a score read from `shownText`) only in track
+ * volumes, so the editor can update the loaded score instead of drawing a new one (which
+ * would stop playback). Checked by giving `next` the shown volumes for a moment and
+ * comparing it with `shownText` as exportAlphaTex writes it: the text a version was
+ * loaded with can be laid out differently. `next` is left as it was.
+ */
+export function onlyVolumesDiffer(shown: Score, next: Score, shownText: string): boolean {
+  if (shown.tracks.length !== next.tracks.length) return false;
+  const wanted = next.tracks.map(t => t.playbackInfo.volume);
+  if (wanted.every((v, i) => v === shown.tracks[i]!.playbackInfo.volume)) return false;
+  next.tracks.forEach((t, i) => (t.playbackInfo.volume = shown.tracks[i]!.playbackInfo.volume));
+  const same = exportAlphaTex(next) === exportAlphaTex(importAlphaTex(shownText));
+  next.tracks.forEach((t, i) => (t.playbackInfo.volume = wanted[i]!));
+  return same;
+}

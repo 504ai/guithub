@@ -36,6 +36,7 @@ import {
   setString,
   setTempo,
   setTimeSignature,
+  onlyVolumesDiffer,
   setTrackVolume,
   setTuning,
   toggleDot,
@@ -916,5 +917,26 @@ describe('tracks', () => {
     refused(SONG_A, s => setTrackVolume(s, 0, -1));
     refused(SONG_A, s => setTrackVolume(s, 0, 2.5));
     refused(SONG_A, s => setTrackVolume(s, 5, 8));
+  });
+
+  it('onlyVolumesDiffer spots a volume-only change against the text as loaded', () => {
+    // The fixture is laid out differently from what the editor writes, as a stored version can be.
+    expect(exportAlphaTex(importAlphaTex(SONG_B))).not.toBe(SONG_B);
+    const shown = importAlphaTex(SONG_B);
+    const after = (edit: (s: Score) => void): Score => {
+      const s = importAlphaTex(SONG_B);
+      edit(s);
+      return importAlphaTex(exportAlphaTex(s));
+    };
+    const quieter = after(s => setTrackVolume(s, 1, 5));
+    expect(onlyVolumesDiffer(shown, quieter, SONG_B)).toBe(true);
+    expect(quieter.tracks[1]!.playbackInfo.volume).toBe(5);
+    expect(onlyVolumesDiffer(shown, after(() => {}), SONG_B)).toBe(false);
+    expect(onlyVolumesDiffer(shown, after(s => setFret(s, at(0, 0), 7)), SONG_B)).toBe(false);
+    const both = after(s => {
+      setFret(s, at(0, 0), 7);
+      setTrackVolume(s, 1, 5);
+    });
+    expect(onlyVolumesDiffer(shown, both, SONG_B)).toBe(false);
   });
 });

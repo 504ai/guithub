@@ -40,6 +40,7 @@ import {
   setSection,
   setTempo,
   setTimeSignature,
+  onlyVolumesDiffer,
   setTrackVolume,
   setTuning
 } from '@guithub/core';
@@ -162,22 +163,6 @@ function stringLines(beat: alphaTab.rendering.BeatBounds): number[] {
   const strings = beat.beat.voice.bar.staff.tuning.length;
   const { y, h } = beat.barBounds.visualBounds;
   return Array.from({ length: strings + 1 }, (_, s) => y + ((strings - s) * h) / Math.max(1, strings - 1));
-}
-
-/**
- * Whether `next` differs from `shown` (the score drawn from `shownText`) only in track
- * volumes. Checked by giving `next` the drawn volumes for a moment and comparing it with
- * the drawn text as the editor writes it (the text a version was loaded with may be laid
- * out differently).
- */
-function onlyVolumesDiffer(shown: alphaTab.model.Score, next: alphaTab.model.Score, shownText: string): boolean {
-  if (shown.tracks.length !== next.tracks.length) return false;
-  const wanted = next.tracks.map(t => t.playbackInfo.volume);
-  if (wanted.every((v, i) => v === shown.tracks[i]!.playbackInfo.volume)) return false;
-  next.tracks.forEach((t, i) => (t.playbackInfo.volume = shown.tracks[i]!.playbackInfo.volume));
-  const same = exportAlphaTex(next) === exportAlphaTex(importAlphaTex(shownText));
-  next.tracks.forEach((t, i) => (t.playbackInfo.volume = wanted[i]!));
-  return same;
 }
 
 /**
