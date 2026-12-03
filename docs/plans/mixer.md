@@ -32,7 +32,8 @@ A mixing board at the bottom of the left rail.
 - **`useMixer(api, trackKey)`:** solo, mute and master volume for one alphaTab instance.
   - The master volume is the listener's own, kept in localStorage `guithub_master_volume`.
   - Solo and mute reset when `trackKey` changes.
-  - Everything is sent again on `api.midiLoad`. Subscribing to `midiLoaded` in alphaTab 1.8.4 reads a getter that calls itself, which overflows the stack. Channel states survive a MIDI load, so sending them as it starts is enough.
+  - Each track's solo and mute go out in one call per track. Clearing all first and then setting some would let a muted track sound for a moment, since the player runs in a worker between messages. The master volume has its own effect, so dragging it sends nothing else.
+  - Solo and mute are sent again on `api.midiLoad`. Subscribing to `midiLoaded` in alphaTab 1.8.4 reads a getter that calls itself, which overflows the stack. Channel states survive a MIDI load, so sending them as it starts is enough.
 
 **Editor**
 - **Two kinds of volume:**
@@ -41,7 +42,7 @@ A mixing board at the bottom of the left rail.
   - A `midiLoad` handler records the baked volumes and sets every factor back to 1.
 - **Letting go of a fader** records a `setTrackVolume` edit. It is undoable and dirties the song.
 - **A text change that only alters volumes** (that edit, or undo/redo of it) doesn't re-render.
-  - `onlyVolumesDiffer` checks it: it gives the new score the drawn volumes for a moment and compares it with the drawn text as the editor writes it. The text a version was loaded with can be laid out differently.
+  - `onlyVolumesDiffer` (in core, with a test) checks it: it gives the new score the drawn volumes for a moment and compares it with the drawn text as the editor writes it. The text a version was loaded with can be laid out differently.
   - If only volumes changed, the loaded score is updated in place and the factors are set. A re-render would load a new score, which reloads the MIDI and stops playback.
 - **Edge case:** a track baked at 0 % can't be raised by a factor. It sounds at its new level from the next Play, which rebuilds the MIDI.
 
