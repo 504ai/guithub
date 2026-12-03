@@ -1280,6 +1280,51 @@ describe('band management', () => {
     expect(band.json().band).toMatchObject({ slug: 'wolves', name: 'Wolf Pack' });
   });
 
+  it('lets a manager look up accounts to add, by username or display name', async () => {
+    const c = await setUp();
+    const person = (username: string, displayName: string) =>
+      createUser(db, {
+        username,
+        displayName,
+        email: `${username}@private.test`,
+        password: 'another good passphrase',
+        isAdmin: false
+      });
+    await person('morgan', 'Morgan Smith');
+    await person('smithy', 'Smithy');
+    const lookup = async (q: string, who: string = c.bob) => {
+      const response = await call(who, 'GET', `/api/bands/wolves/candidates?q=${encodeURIComponent(q)}`);
+      expect(response.statusCode, q).toBe(200);
+      return response.json().users as { username: string; displayName: string }[];
+    };
+
+    expect(await lookup('mor')).toEqual([{ username: 'morgan', displayName: 'Morgan Smith' }]);
+    expect(await lookup('MOR')).toEqual([{ username: 'morgan', displayName: 'Morgan Smith' }]);
+    // Username matches come before display-name matches.
+    expect((await lookup('smith')).map(user => user.username)).toEqual(['smithy', 'morgan']);
+    // Never by email, and never too short to narrow anything down.
+    expect(await lookup('private')).toEqual([]);
+    expect(await lookup('m')).toEqual([]);
+    // LIKE wildcards are taken literally.
+    expect(await lookup('%a')).toEqual([]);
+    expect(await lookup('m_rgan')).toEqual([]);
+    // Current members can't be added again, and nor can disabled accounts.
+    expect(await lookup('ca')).toEqual([]);
+    expect((await lookup('fr')).map(user => user.username)).toEqual(['frank']);
+    disableUser(db, findUserByUsername(db, 'frank')!.id);
+    expect(await lookup('fr')).toEqual([]);
+
+    for (let i = 0; i < 10; i++) await person(`zed${i}`, `Zed ${i}`);
+    expect(await lookup('zed')).toHaveLength(8);
+
+    // Only a band's managers can look anyone up.
+    const url = '/api/bands/wolves/candidates?q=mor';
+    expect((await call(c.carol, 'GET', url)).statusCode).toBe(403);
+    expect((await call(c.dave, 'GET', url)).statusCode).toBe(403);
+    expect((await call(c.erin, 'GET', url)).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+  });
+
   it('never leaves a band without a manager', async () => {
     const c = await setUp();
     const members = '/api/bands/wolves/members';

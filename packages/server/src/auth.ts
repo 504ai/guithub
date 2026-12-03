@@ -171,6 +171,47 @@ export function listUsers(db: Db): PublicUser[] {
   return rows.map(toPublicUser);
 }
 
+/** What a band manager sees when looking someone up: never the email. */
+export interface UserMatch {
+  readonly username: string;
+  readonly displayName: string;
+}
+
+/**
+ * Accounts whose username, or a word of whose display name, starts with `query`.
+ * Exact username first, then other username matches, then display-name matches.
+ * Disabled accounts (see `disableUser`) and, when given, a band's current members are
+ * left out, since neither can be added.
+ */
+export function searchUsers(
+  db: Db,
+  query: string,
+  options: { excludeBandId?: string; limit?: number } = {}
+): UserMatch[] {
+  const escaped = query.replace(/[\\%_]/g, char => `\\${char}`);
+  const rows = db
+    .prepare(
+      `SELECT username, display_name FROM users
+        WHERE password_hash <> '!'
+          AND (username LIKE :prefix ESCAPE '\\'
+               OR display_name LIKE :prefix ESCAPE '\\'
+               OR display_name LIKE :word ESCAPE '\\')
+          AND id NOT IN (SELECT user_id FROM band_members WHERE band_id = :band)
+        ORDER BY username = :query COLLATE NOCASE DESC,
+                 username LIKE :prefix ESCAPE '\\' DESC,
+                 username
+        LIMIT :limit`
+    )
+    .all({
+      prefix: `${escaped}%`,
+      word: `% ${escaped}%`,
+      query,
+      band: options.excludeBandId ?? '',
+      limit: options.limit ?? 8
+    }) as { username: string; display_name: string }[];
+  return rows.map(row => ({ username: row.username, displayName: row.display_name }));
+}
+
 export function countUsers(db: Db): number {
   return (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
 }

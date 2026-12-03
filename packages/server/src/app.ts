@@ -16,6 +16,7 @@ import {
   findUserById,
   findUserByUsername,
   listUsers,
+  searchUsers,
   toPublicUser,
   updatePassword,
   verifyPassword,
@@ -907,7 +908,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { band: { slug: found.band.slug, name: parsed.data.name, role: found.role } };
   });
 
-  /** Adds an existing account by exact username. There is no directory to search. */
+  /**
+   * Accounts a manager could add to this band, for the add-member lookup: matches on
+   * username or display name, never email, and only for a band the caller manages, so
+   * it is not an open directory. Limited separately because it runs as people type.
+   */
+  app.get(
+    '/api/bands/:slug/candidates',
+    { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    async (request, reply) => {
+      const user = requireUser(request, reply);
+      if (!user) return;
+      const found = bandAs(user, (request.params as { slug: string }).slug, 'manager', reply);
+      if (!found) return;
+      const q = String((request.query as { q?: unknown }).q ?? '').trim();
+      if (q.length < 2 || q.length > 64) return { users: [] };
+      return { users: searchUsers(db, q, { excludeBandId: found.band.id }) };
+    }
+  );
+
+  /** Adds an existing account by exact username; the lookup above helps find it. */
   app.post('/api/bands/:slug/members', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;

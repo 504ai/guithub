@@ -766,6 +766,86 @@ select {
 .menu__label { color: var(--text-dim); }
 .menu__error { color: var(--banner-error-text); }
 
+/* ------------------------------------------------------ username lookup */
+
+.add-member { margin-top: 16px; }
+.form-row { display: flex; gap: 8px; }
+
+.lookup { position: relative; }
+.lookup__list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 296px;
+  overflow-y: auto;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.5);
+}
+.lookup__list[hidden] { display: none; }
+.lookup__option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.lookup__option[aria-selected='true'] {
+  background: var(--bg-input);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.lookup__username { color: var(--text); font-weight: 500; }
+.lookup__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.lookup__hit { background: none; color: inherit; font-weight: 700; }
+.lookup__empty { padding: 7px 10px; color: var(--text-dim); font-size: 13px; }
+
+.card__hint { margin: -4px 0 14px; color: var(--text-dim); font-size: 13px; }
+
+/* The invite card's "already has an account?" nudge. */
+.account-nudge {
+  margin: -4px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  font-size: 13px;
+}
+.account-nudge p { margin: 0 0 8px; color: var(--text); }
+.account-nudge ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.account-nudge li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account-nudge li span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* ------------------------------------------------------ focus and motion */
 
 .btn:focus-visible,
