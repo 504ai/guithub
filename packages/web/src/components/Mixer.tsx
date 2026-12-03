@@ -41,22 +41,27 @@ export function useMixer(api: alphaTab.AlphaTabApi | null, trackKey: string): Mi
     setMute(new Set());
   }, [trackKey]);
 
+  // Each track gets its own state in one call: clearing all and then setting some would let
+  // a muted track sound for a moment, since the player runs in a worker between messages.
   useEffect(() => {
     if (!api) return;
     const send = (): void => {
-      const tracks = api.score?.tracks ?? [];
-      api.changeTrackSolo(tracks, false);
-      api.changeTrackMute(tracks, false);
-      api.changeTrackSolo(tracks.filter(t => solo.has(t.index)), true);
-      api.changeTrackMute(tracks.filter(t => mute.has(t.index)), true);
-      api.masterVolume = master / 100;
+      for (const track of api.score?.tracks ?? []) {
+        api.changeTrackSolo([track], solo.has(track.index));
+        api.changeTrackMute([track], mute.has(track.index));
+      }
     };
     send();
     // midiLoad, not midiLoaded: subscribing to alphaTab 1.8.4's midiLoaded reads a getter
     // that calls itself, which overflows the stack. Channel states survive a MIDI load, so
     // sending them as it starts is enough.
     return api.midiLoad.on(send);
-  }, [api, solo, mute, master]);
+  }, [api, solo, mute]);
+
+  // Apart from solo and mute, so dragging the master fader sends nothing else.
+  useEffect(() => {
+    if (api) api.masterVolume = master / 100;
+  }, [api, master]);
 
   const flip = (set: ReadonlySet<number>, track: number): ReadonlySet<number> => {
     const next = new Set(set);
