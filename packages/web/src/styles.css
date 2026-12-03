@@ -169,6 +169,8 @@ button, input, select, textarea { font: inherit; }
 .btn--primary { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
 .btn--primary:hover:not(:disabled) { background: var(--accent); }
 .btn--small { padding: 5px 10px; font-size: 13px; }
+/* A toggle that is on (metronome, loop, a technique): accent edge and symbol. */
+.btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .field label { font-size: 13px; color: var(--text-dim); font-weight: 500; }
@@ -557,7 +559,6 @@ select {
 .editor .tab-viewer__overlays { z-index: 2; }
 /* A typed fret shown until alphaTab's render catches up; covers the old number. Font as alphaTab's. */
 .editor__pending { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center; padding: 0 1px; font: 14px Arial, sans-serif; line-height: 1; background: var(--score-bg); color: var(--text); }
-.editor__toolbar .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 /* Symbol buttons (components/Tool.tsx). Music symbols need a font that has them. */
 .btn--icon { min-width: 34px; padding: 4px 8px; font-size: 16px; line-height: 1.2; }
 .music { font-family: 'Segoe UI Symbol', 'Apple Symbols', 'Noto Music', var(--sans); }
@@ -921,7 +922,6 @@ select {
 .inspector__inline select { width: auto; }
 .inspector__tracks { margin-bottom: 10px; }
 .inspector__remove { align-self: flex-start; }
-.inspector .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 
 /* Keyboard shortcuts (Editor.tsx ShortcutsDialog). */
 .shortcuts {
