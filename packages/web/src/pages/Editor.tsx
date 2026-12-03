@@ -258,6 +258,15 @@ export function EditorPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadError]);
 
+  // A theme change only alters colours, so re-engrave the score already laid out, as
+  // TabViewer does. Without this the notation keeps the old theme's colours.
+  useEffect(() => {
+    if (!atApi) return;
+    applyScoreTheme(atApi.settings, theme);
+    atApi.updateSettings();
+    if (atApi.score) atApi.render();
+  }, [theme, atApi]);
+
   // Render the current text. A long song takes ~1 s to lay out, so typed frets are drawn
   // straight away as `pending` overlays and the render replaces them.
   useEffect(() => {
