@@ -151,7 +151,8 @@ is what the editor loads and what gets saved.
      parse-twice determinism check as uploads. This is a trust boundary: the alphaTex comes
      from the browser.
    - `POST /api/songs/:owner/:slug/editable` (write access): converts if needed, then returns
-     `{ commit, atex }` for the tip. Returns 422 when the song can't be converted.
+     `{ commit, atex }` for the tip. Returns 422 when the song can't be converted. On a song
+     with no versions it first commits a blank tab ("Started from scratch", issue #38).
    - `GET /api/songs/:owner/:slug/versions/:commit/score`: what viewers render, which is
      `song.atex` if present, else the original.
 3. Tests (`api.test.ts`): edit round trip (an edit commit diffs as exactly the bars changed);
