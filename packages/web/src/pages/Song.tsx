@@ -237,10 +237,16 @@ export function SongPage() {
           <p>This song has no versions yet.</p>
           {access !== 'read' && (
             <>
-              <p>Upload a Guitar Pro file (.gp, .gp3–.gp5, .gpx) or MusicXML to start its history.</p>
+              <p>
+                Upload a Guitar Pro file (.gp, .gp3–.gp5, .gpx) or MusicXML to start its history, or
+                start from a blank tab in the editor.
+              </p>
               <button className="btn btn--primary" onClick={() => setUploading(true)}>
                 Upload the first version
-              </button>
+              </button>{' '}
+              <Link className="btn" to={`/${slug}/edit`}>
+                Start from scratch
+              </Link>
             </>
           )}
         </div>
