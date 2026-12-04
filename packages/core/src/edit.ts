@@ -419,44 +419,20 @@ export function deleteBar(score: Score, barIndex: number): void {
 /** A copied bar: JSON-serialisable; treat it as opaque. */
 export interface BarClip {
   strings: number;
-  /** alphaTex of a one-bar score holding the copied voices. */
+  /** alphaTex of a small score holding the copied bars. */
   tex: string;
+  /**
+   * True when the copy is part of a bar (or runs across part of several): its beats are
+   * pasted by inserting them. Whole bars (and clips from before this existed) replace bars.
+   */
+  beats?: boolean;
 }
 
 /** Copies one staff's bar. Ties coming into or leaving the bar are not part of the copy. */
 export function copyBar(score: Score, pos: BarPosition): BarClip {
-  barAt(score, pos);
-  // Work on a copy so moving beats into the clip leaves `score` untouched.
-  const copy = importAlphaTex(exportAlphaTex(score));
-  const staff = copy.tracks[pos.track]!.staves[pos.staff]!;
-  const bar = staff.bars[pos.bar]!;
-  const mini = new alphaTab.model.Score();
-  const mb = new alphaTab.model.MasterBar();
-  mb.timeSignatureNumerator = bar.masterBar.timeSignatureNumerator;
-  mb.timeSignatureDenominator = bar.masterBar.timeSignatureDenominator;
-  mini.addMasterBar(mb);
-  const track = new alphaTab.model.Track();
-  mini.addTrack(track);
-  const miniStaff = new alphaTab.model.Staff();
-  track.addStaff(miniStaff);
-  miniStaff.stringTuning.tunings = [...staff.tuning];
-  const miniBar = new alphaTab.model.Bar();
-  miniStaff.addBar(miniBar);
-  for (const voice of bar.voices) {
-    const miniVoice = new alphaTab.model.Voice();
-    miniBar.addVoice(miniVoice);
-    for (const beat of voice.beats) {
-      for (const n of beat.notes) {
-        if (n.tieOrigin && n.tieOrigin.beat.voice.bar !== bar) untie(n.tieOrigin);
-        if (n.tieDestination && n.tieDestination.beat.voice.bar !== bar) untie(n);
-      }
-      beat.previousBeat = null;
-      beat.nextBeat = null;
-      miniVoice.addBeat(beat);
-    }
-  }
-  mini.finish(new alphaTab.Settings());
-  return { strings: staff.tuning.length, tex: exportAlphaTex(mini) };
+  const bar = barAt(score, pos);
+  const last = Math.max(0, (bar.voices[0]?.beats.length ?? 1) - 1);
+  return copyRange(score, { from: { ...pos, voice: 0, beat: 0 }, to: { ...pos, voice: 0, beat: last } });
 }
 
 /**
@@ -464,35 +440,7 @@ export function copyBar(score: Score, pos: BarPosition): BarClip {
  * settings stay). Ties into and out of the bar are broken.
  */
 export function pasteBar(score: Score, pos: BarPosition, clip: BarClip): void {
-  const bar = barAt(score, pos);
-  const strings = bar.staff.tuning.length;
-  if (clip?.strings !== strings) {
-    throw new EditError(`The copied bar is from a ${clip?.strings}-string track; this one has ${strings} strings.`);
-  }
-  let from: Bar | undefined;
-  try {
-    from = importAlphaTex(clip.tex).tracks[0]?.staves[0]?.bars[0];
-  } catch {
-    // fall through
-  }
-  if (!from) throw new EditError("The copied bar can't be read.");
-  // The clip's one-bar score starts with the default instrument; keep the track's own.
-  for (const voice of from.voices) {
-    for (const beat of voice.beats) {
-      beat.automations = beat.automations.filter(a => a.type !== alphaTab.model.AutomationType.Instrument);
-    }
-  }
-  if (from.voices.slice(bar.voices.length).some(v => v.beats.some(b => !b.isEmpty))) {
-    throw new EditError('The copied bar has more voices than this track.');
-  }
-  for (const voice of bar.voices) {
-    for (const beat of voice.beats) for (const n of beat.notes) untie(n);
-  }
-  const voices = from.voices;
-  bar.voices.forEach((voice, v) => {
-    voice.beats = voices[v]?.beats ?? [];
-  });
-  refinish(score);
+  pasteClip(score, { ...pos, voice: 0, beat: 0 }, clip);
 }
 
 function beatTicks(beat: Beat): number {
@@ -621,6 +569,20 @@ export function toggleNoteEffect(score: Score, pos: NotePosition, effect: NoteEf
   const note = noteAt(score, pos);
   if (!NOTE_EFFECTS.includes(effect)) throw new EditError('That technique is not available.');
   const on = !hasEffect(note, effect);
+  setEffect(score, note, pos, effect, on);
+  settle(score);
+  // settle copies hammer/slide flags from a real re-import; refuse if it found no target
+  if (on && !hasEffect(note, effect)) {
+    throw new EditError(
+      effect === 'hammer' || effect === 'slide'
+        ? "alphaTab can't connect this note to the next note on its string, so it would drop the technique on save."
+        : "That technique can't be added to this note."
+    );
+  }
+}
+
+/** Turns one effect on or off on the note, without settling (callers settle once). */
+function setEffect(score: Score, note: Note, pos: NotePosition, effect: NoteEffect, on: boolean): void {
   switch (effect) {
     case 'hammer':
       if (on && !M.Note.findHammerPullDestination(note)) {
@@ -682,15 +644,6 @@ export function toggleNoteEffect(score: Score, pos: NotePosition, effect: NoteEf
         note.isTieDestination = false;
       }
       break;
-  }
-  settle(score);
-  // settle copies hammer/slide flags from a real re-import; refuse if it found no target
-  if (on && !hasEffect(note, effect)) {
-    throw new EditError(
-      effect === 'hammer' || effect === 'slide'
-        ? "alphaTab can't connect this note to the next note on its string, so it would drop the technique on save."
-        : "That technique can't be added to this note."
-    );
   }
 }
 
@@ -1035,4 +988,257 @@ export function onlyVolumesDiffer(shown: Score, next: Score, shownText: string):
   const same = exportAlphaTex(next) === exportAlphaTex(importAlphaTex(shownText));
   next.tracks.forEach((t, i) => (t.playbackInfo.volume = wanted[i]!));
   return same;
+}
+
+// ---- Ranges: several beats at once (#34) ----
+
+/**
+ * A run of beats in one staff's voice: everything from `from` to `to` (either way round),
+ * across bars. The editor's selection: the cursor is one end.
+ */
+export interface BeatRange {
+  from: BeatPosition;
+  to: BeatPosition;
+}
+
+function rangeEnds(range: BeatRange): [BeatPosition, BeatPosition] {
+  const { from, to } = range;
+  if (from.track !== to.track || from.staff !== to.staff || from.voice !== to.voice) {
+    throw new EditError('A selection has to stay on one track.');
+  }
+  const forward = from.bar < to.bar || (from.bar === to.bar && from.beat <= to.beat);
+  return forward ? [from, to] : [to, from];
+}
+
+/** The range's beats in order. A voice's placeholder (an empty bar's stand-in) is left out. */
+export function beatsInRange(score: Score, range: BeatRange): Beat[] {
+  const [start, end] = rangeEnds(range);
+  const first = beatAt(score, start);
+  beatAt(score, end);
+  const bars = first.voice.bar.staff.bars;
+  const out: Beat[] = [];
+  for (let b = start.bar; b <= end.bar; b++) {
+    const beats = bars[b]!.voices[start.voice]?.beats ?? [];
+    const last = b === end.bar ? end.beat : beats.length - 1;
+    for (let i = b === start.bar ? start.beat : 0; i <= last; i++) {
+      if (!beats[i]!.isEmpty) out.push(beats[i]!);
+    }
+  }
+  return out;
+}
+
+function notesInRange(score: Score, range: BeatRange): Note[] {
+  const notes = beatsInRange(score, range).flatMap(b => b.notes);
+  if (notes.length === 0) throw new EditError('There are no notes in the selection.');
+  return notes;
+}
+
+function positionOf(note: Note): NotePosition {
+  const beat = note.beat;
+  return {
+    track: beat.voice.bar.staff.track.index,
+    staff: beat.voice.bar.staff.index,
+    bar: beat.voice.bar.index,
+    voice: beat.voice.index,
+    beat: beat.index,
+    string: note.string
+  };
+}
+
+/** Removes every note in the range, leaving rests of the same lengths. */
+export function clearRange(score: Score, range: BeatRange): void {
+  const notes = beatsInRange(score, range).flatMap(b => [...b.notes]);
+  if (notes.length === 0) return;
+  for (const note of notes) removeNote(note);
+  settle(score);
+}
+
+/**
+ * Removes the range's beats; later beats in each bar move up. A bar left with no beats
+ * gets a whole rest (alphaTab's full-bar rest; a second voice gets its empty stand-in),
+ * since a bar can't be empty.
+ */
+export function deleteRange(score: Score, range: BeatRange): void {
+  const doomed = new Set(beatsInRange(score, range));
+  for (const beat of doomed) for (const n of beat.notes) untie(n);
+  for (const voice of new Set([...doomed].map(b => b.voice))) {
+    const left = voice.beats.filter(b => !doomed.has(b));
+    voice.beats = left.length > 0 ? left : [voice.index === 0 ? restLike(voice.beats[0], D.Whole) : placeholder()];
+  }
+  refinish(score);
+}
+
+export function setRangeDuration(score: Score, range: BeatRange, duration: Duration): void {
+  if (!DURATIONS.includes(duration)) throw new EditError('That note length is not available.');
+  for (const beat of beatsInRange(score, range)) beat.duration = duration;
+}
+
+/** Dots every beat, or undots them all if every one is already dotted. */
+export function toggleRangeDot(score: Score, range: BeatRange): void {
+  const beats = beatsInRange(score, range);
+  const on = !beats.every(b => b.dots > 0);
+  for (const beat of beats) beat.dots = on ? 1 : 0;
+}
+
+/** Makes every beat a triplet, or a plain beat if every one already is one. */
+export function toggleRangeTriplet(score: Score, range: BeatRange): void {
+  const beats = beatsInRange(score, range);
+  const on = !beats.every(b => b.tupletNumerator === 3 && b.tupletDenominator === 2);
+  for (const beat of beats) {
+    beat.tupletNumerator = on ? 3 : -1;
+    beat.tupletDenominator = on ? 2 : -1;
+  }
+}
+
+/**
+ * Turns the effect on for every note in the range, or off if every one already has it
+ * (Guitar Pro's rule for a mixed selection). Notes that can't take it, such as a slide
+ * with no next note, are skipped; it is refused only if none can.
+ */
+export function toggleRangeEffect(score: Score, range: BeatRange, effect: NoteEffect): void {
+  if (!NOTE_EFFECTS.includes(effect)) throw new EditError('That technique is not available.');
+  const notes = notesInRange(score, range);
+  const on = !notes.every(n => hasEffect(n, effect));
+  for (const note of notes) {
+    try {
+      setEffect(score, note, positionOf(note), effect, on);
+    } catch (error) {
+      if (!(error instanceof EditError)) throw error;
+    }
+  }
+  settle(score);
+  if (on && !notes.some(n => hasEffect(n, effect))) {
+    throw new EditError("None of the selected notes can take that technique.");
+  }
+}
+
+/** Moves every fret in the range up or down by `delta`; refused if any would leave the neck. */
+export function shiftFrets(score: Score, range: BeatRange, delta: number): void {
+  const seen = new Set<Note>();
+  const notes: Note[] = [];
+  // Tied notes share one fret, so a chain moves together, even past the range.
+  for (const note of notesInRange(score, range)) {
+    const chain = tieChain(note);
+    if (seen.has(chain[0]!)) continue;
+    seen.add(chain[0]!);
+    notes.push(...chain);
+  }
+  if (notes.some(n => n.fret + delta < 0 || n.fret + delta > MAX_FRET)) {
+    throw new EditError(`That would take a note past fret ${delta > 0 ? MAX_FRET : 0}.`);
+  }
+  for (const note of notes) note.fret += delta;
+  settle(score);
+}
+
+/**
+ * Copies the range. Whole bars (every beat of the first and last bar) copy all their voices
+ * and paste over bars; anything less copies the beats, which paste by insertion. Ties
+ * reaching outside the copy are not part of it.
+ */
+export function copyRange(score: Score, range: BeatRange): BarClip {
+  const [start, end] = rangeEnds(range);
+  beatsInRange(score, range);
+  // Work on a copy so moving beats into the clip leaves `score` untouched.
+  const copy = importAlphaTex(exportAlphaTex(score));
+  const staff = copy.tracks[start.track]!.staves[start.staff]!;
+  const lastBeat = (staff.bars[end.bar]!.voices[end.voice]?.beats.length ?? 1) - 1;
+  const whole = start.beat === 0 && end.beat === lastBeat;
+  const taken = new Set(whole ? [] : beatsInRange(copy, { from: start, to: end }));
+  const mini = new alphaTab.model.Score();
+  const track = new alphaTab.model.Track();
+  mini.addTrack(track);
+  const miniStaff = new alphaTab.model.Staff();
+  track.addStaff(miniStaff);
+  miniStaff.stringTuning.tunings = [...staff.tuning];
+  const moved: Beat[] = [];
+  for (let b = start.bar; b <= end.bar; b++) {
+    const bar = staff.bars[b]!;
+    const mb = new alphaTab.model.MasterBar();
+    mb.timeSignatureNumerator = bar.masterBar.timeSignatureNumerator;
+    mb.timeSignatureDenominator = bar.masterBar.timeSignatureDenominator;
+    mini.addMasterBar(mb);
+    const miniBar = new alphaTab.model.Bar();
+    miniStaff.addBar(miniBar);
+    const voices = whole ? bar.voices : [bar.voices[start.voice]!];
+    for (const voice of voices) {
+      const miniVoice = new alphaTab.model.Voice();
+      miniBar.addVoice(miniVoice);
+      const beats = whole ? voice.beats : voice.beats.filter(beat => taken.has(beat));
+      for (const beat of beats) moved.push(beat);
+      if (beats.length === 0) miniVoice.addBeat(placeholder());
+      for (const beat of beats) {
+        beat.previousBeat = null;
+        beat.nextBeat = null;
+        miniVoice.addBeat(beat);
+      }
+    }
+  }
+  const inside = new Set(moved);
+  for (const beat of moved) {
+    for (const n of beat.notes) {
+      if (n.tieOrigin && !inside.has(n.tieOrigin.beat)) untie(n.tieOrigin);
+      if (n.tieDestination && !inside.has(n.tieDestination.beat)) untie(n);
+    }
+  }
+  mini.finish(new alphaTab.Settings());
+  return { strings: staff.tuning.length, tex: exportAlphaTex(mini), ...(whole ? {} : { beats: true }) };
+}
+
+/**
+ * Pastes the clip at the position. Whole bars replace that many bars from the position's
+ * bar, in this one staff (clef, key and other bar settings stay); beats are inserted before
+ * the position's beat, so nothing is overwritten. Ties across the pasted edges are broken.
+ */
+export function pasteClip(score: Score, pos: BeatPosition, clip: BarClip): void {
+  const bar = barAt(score, pos);
+  const staff = bar.staff;
+  const strings = staff.tuning.length;
+  if (clip?.strings !== strings) {
+    throw new EditError(`The copy is from a ${clip?.strings}-string track; this one has ${strings} strings.`);
+  }
+  let bars: Bar[] | undefined;
+  try {
+    bars = importAlphaTex(clip.tex).tracks[0]?.staves[0]?.bars;
+  } catch {
+    // fall through
+  }
+  if (!bars?.length) throw new EditError("The copy can't be read.");
+  // The clip's small score starts with the default instrument; keep the track's own.
+  for (const from of bars) {
+    for (const voice of from.voices) {
+      for (const beat of voice.beats) {
+        beat.automations = beat.automations.filter(a => a.type !== alphaTab.model.AutomationType.Instrument);
+      }
+    }
+  }
+  if (clip.beats) {
+    const target = beatAt(score, pos);
+    const voice = target.voice;
+    const beats = bars.flatMap(b => (b.voices[0]?.beats ?? []).filter(beat => !beat.isEmpty));
+    untieInto([target]);
+    if (voice.beats.every(b => b.isEmpty)) voice.beats = beats;
+    else voice.beats.splice(target.index, 0, ...beats);
+  } else {
+    if (pos.bar + bars.length > staff.bars.length) {
+      throw new EditError(
+        `Pasting ${bars.length} bars needs ${bars.length} bars from here; add bars first.`
+      );
+    }
+    bars.forEach((from, i) => {
+      const into = staff.bars[pos.bar + i]!;
+      if (from.voices.slice(into.voices.length).some(v => v.beats.some(b => !b.isEmpty))) {
+        throw new EditError('The copied bar has more voices than this track.');
+      }
+    });
+    bars.forEach((from, i) => {
+      const into = staff.bars[pos.bar + i]!;
+      for (const voice of into.voices) {
+        for (const beat of voice.beats) for (const n of beat.notes) untie(n);
+      }
+      into.voices.forEach((voice, v) => {
+        voice.beats = from.voices[v]?.beats ?? [];
+      });
+    });
+  }
+  refinish(score);
 }

@@ -10,6 +10,16 @@ import {
   NOTE_EFFECTS,
   addNote,
   addTrack,
+  beatsInRange,
+  clearRange,
+  copyRange,
+  deleteRange,
+  pasteClip,
+  setRangeDuration,
+  shiftFrets,
+  toggleRangeDot,
+  toggleRangeEffect,
+  toggleRangeTriplet,
   barLength,
   barStructure,
   canonicalizeScore,
@@ -938,5 +948,100 @@ describe('tracks', () => {
       setTrackVolume(s, 1, 5);
     });
     expect(onlyVolumesDiffer(shown, both, SONG_B)).toBe(false);
+  });
+});
+
+describe('ranges', () => {
+  /** Beats (bar a, beat b) to (bar c, beat d) of track 0. */
+  const R = (a: number, b: number, c: number, d: number, track = 0) => ({
+    from: { track, staff: 0, bar: a, voice: 0, beat: b },
+    to: { track, staff: 0, bar: c, voice: 0, beat: d }
+  });
+
+  it('beatsInRange runs across bars, either way round', () => {
+    const score = importAlphaTex(SONG_A);
+    expect(beatsInRange(score, R(0, 2, 1, 1)).map(b => `${b.voice.bar.index}:${b.index}`)).toEqual(['0:2', '0:3', '1:0', '1:1']);
+    expect(beatsInRange(score, R(1, 1, 0, 2))).toHaveLength(4);
+    expect(() => beatsInRange(score, { from: R(0, 0, 0, 0).from, to: R(0, 0, 0, 0, 1).to })).toThrow(EditError);
+  });
+
+  it('clearRange leaves rests of the same lengths', () => {
+    expect(changed(SONG_A, s => clearRange(s, R(0, 2, 1, 1)))).toEqual([
+      [0, 0, 'v0: 8[6/3] 8[6/5] 8r 8r'],
+      [0, 1, 'v0: 4r 4r 8[6/3] 8[6/5] 8[5/3] 8[5/5]']
+    ]);
+  });
+
+  it('deleteRange removes the beats, and a bar emptied of them keeps a whole rest', () => {
+    expect(changed(SONG_A, s => deleteRange(s, R(0, 2, 1, 1)))).toEqual([
+      [0, 0, 'v0: 8[6/3] 8[6/5]'],
+      [0, 1, 'v0: 8[6/3] 8[6/5] 8[5/3] 8[5/5]']
+    ]);
+    expect(changed(SONG_A, s => deleteRange(s, R(2, 0, 2, 4)))).toEqual([[0, 2, 'v0: 1r']]);
+    applied(SONG_A, s => deleteRange(s, R(1, 3, 3, 2)));
+  });
+
+  it('rhythm changes cover the range; a toggle on a mixed range turns everything on first', () => {
+    expect(changed(SONG_A, s => setRangeDuration(s, R(0, 3, 1, 0), 16))).toEqual([
+      [0, 0, 'v0: 8[6/3] 8[6/5] 8[5/3h] 16[5/5]'],
+      [0, 1, 'v0: 16[5/7] 4[5/5] 8[6/3] 8[6/5] 8[5/3] 8[5/5]']
+    ]);
+    const score = importAlphaTex(SONG_A);
+    toggleRangeDot(score, R(1, 0, 1, 0));
+    toggleRangeDot(score, R(1, 0, 1, 1));
+    expect(beatsInRange(score, R(1, 0, 1, 1)).map(b => b.dots)).toEqual([1, 1]);
+    toggleRangeDot(score, R(1, 0, 1, 1));
+    expect(beatsInRange(score, R(1, 0, 1, 1)).map(b => b.dots)).toEqual([0, 0]);
+    toggleRangeTriplet(score, R(2, 0, 2, 2));
+    expect(beatsInRange(score, R(2, 0, 2, 2)).map(b => b.tupletNumerator)).toEqual([3, 3, 3]);
+    stable(score);
+  });
+
+  it('toggleRangeEffect: all on, then all off; notes that cannot take it are skipped', () => {
+    let score = applied(SONG_A, s => toggleRangeEffect(s, R(0, 0, 0, 3), 'palmMute'));
+    expect(beatsInRange(score, R(0, 0, 0, 3)).flatMap(b => b.notes.map(n => n.isPalmMute))).toEqual([true, true, true, true]);
+    score = applied(exportAlphaTex(score), s => toggleRangeEffect(s, R(0, 0, 0, 3), 'palmMute'));
+    expect(beatsInRange(score, R(0, 0, 0, 3)).flatMap(b => b.notes.map(n => n.isPalmMute))).toEqual([false, false, false, false]);
+    // The song's last note has nothing to slide into: skipped, and alone it is refused.
+    score = applied(SONG_A, s => toggleRangeEffect(s, R(3, 6, 3, 7), 'slide'));
+    expect(beatsInRange(score, R(3, 6, 3, 7)).map(b => b.notes[0]!.slideOutType !== 0)).toEqual([true, false]);
+    refused(SONG_A, s => toggleRangeEffect(s, R(3, 7, 3, 7), 'slide'));
+    refused(SONG_A, s => toggleRangeEffect(s, R(2, 4, 2, 4), 'palmMute'));
+  });
+
+  it('shiftFrets moves every fret, tied notes with them, and refuses to leave the neck', () => {
+    expect(changed(SONG_A, s => shiftFrets(s, R(0, 0, 0, 1), 2))).toEqual([[0, 0, 'v0: 8[6/5] 8[6/7] 8[5/3h] 8[5/5]']]);
+    const tied = String.raw`\track "G"
+\tuning e5 b4 g4 d4 a3 e3
+:4 5.5 r r r | 5.5{t} r r r | 7.5 r r r |`;
+    const score = applied(tied, s => shiftFrets(s, R(0, 0, 0, 0), 1));
+    expect(canon(score).tracks[0]!.slice(0, 2)).toEqual(['v0: 4[5/6] 4r 4r 4r', 'v0: 4[5/6T] 4r 4r 4r']);
+    refused(SONG_A, s => shiftFrets(s, R(0, 0, 0, 3), -4));
+    refused(SONG_A, s => shiftFrets(s, R(0, 0, 0, 3), 30));
+  });
+
+  it('whole bars copy and paste over as many bars', () => {
+    const score = importAlphaTex(SONG_A);
+    const clip = JSON.parse(JSON.stringify(copyRange(score, R(0, 0, 1, 5))));
+    expect(clip.beats).toBeUndefined();
+    const source = canon(score).tracks[0]!;
+    const c = changed(SONG_A, s => pasteClip(s, R(2, 0, 2, 0).from, clip));
+    expect(c).toEqual([
+      [0, 2, source[0]],
+      [0, 3, source[1]]
+    ]);
+    refused(SONG_A, s => pasteClip(s, R(3, 0, 3, 0).from, clip));
+  });
+
+  it('part of a bar copies its beats, which paste by insertion', () => {
+    const score = importAlphaTex(SONG_A);
+    const text = exportAlphaTex(score);
+    const clip = copyRange(score, R(1, 4, 0, 3));
+    expect(exportAlphaTex(score)).toBe(text);
+    expect(clip.beats).toBe(true);
+    expect(changed(SONG_A, s => pasteClip(s, R(3, 1, 3, 1).from, clip))).toEqual([
+      [0, 3, 'v0: 8[6/3] 8[5/5] 4[5/7] 4[5/5] 8[6/3] 8[6/5] 8[5/3] 8[6/3] 8[6/5] 8[6/5] 8[5/3] 8[5/3] 8[5/5v1] 8[5/5]']
+    ]);
+    applied(SONG_A, s => pasteClip(s, R(3, 1, 3, 1).from, clip));
   });
 });
