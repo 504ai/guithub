@@ -40,6 +40,8 @@ import {
   setSection,
   setTempo,
   setTimeSignature,
+  onlyVolumesDiffer,
+  setTrackVolume,
   setTuning
 } from '@guithub/core';
 import { ApiError, api } from '../api.js';
@@ -47,6 +49,7 @@ import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { Tool } from '../components/Tool.js';
 import { StavesToggle } from '../components/StavesToggle.js';
+import { Mixer, toPercent, useMixer } from '../components/Mixer.js';
 import { applyStaves, canShowTab, useStaves } from '../staves.js';
 import { applyScoreTheme, useTheme } from '../theme.js';
 
@@ -191,6 +194,22 @@ export function EditorPage() {
   const [score, setScore] = useState<alphaTab.model.Score | null>(null);
   const [trackIndex, setTrackIndex] = useState(0);
   const [staves, setStaves] = useStaves();
+  // Each track's saved volume (0–16) as the mixer shows it. Kept apart from the score
+  // object, which a volume-only change updates in place without a re-render.
+  const [volumes, setVolumes] = useState<number[]>([]);
+  // The volumes baked into the player's current MIDI. A fader moved since then plays
+  // through alphaTab's per-track factor (new / baked) until the MIDI is rebuilt.
+  const baked = useRef<number[]>([]);
+  /** Plays the loaded score's volumes now, through the factors over the baked ones. */
+  const playVolumes = (api: alphaTab.AlphaTabApi): void => {
+    for (const track of api.score?.tracks ?? []) {
+      const was = baked.current[track.index];
+      if (was === undefined) continue;
+      if (was > 0) api.changeTrackVolume([track], track.playbackInfo.volume / was);
+      // A factor can't raise a track baked at 0; the next Play rebuilds the MIDI instead.
+      else if (track.playbackInfo.volume > 0) midiStale.current = true;
+    }
+  };
   const [cursor, setCursor] = useState<Cursor>({ track: 0, staff: 0, bar: 0, voice: 0, beat: 0, string: 1 });
   const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -200,6 +219,17 @@ export function EditorPage() {
   const [draft, setDraft] = useState<string | null>(null);
   const [newTrack, setNewTrack] = useState({ name: '', tuning: 0 });
   const midiStale = useRef(false);
+  // A new MIDI has the current volumes baked in, so every factor goes back to 1.
+  useEffect(() => {
+    if (!atApi) return;
+    return atApi.midiLoad.on(() => {
+      const tracks = atApi.score?.tracks ?? [];
+      baked.current = tracks.map(t => t.playbackInfo.volume);
+      atApi.changeTrackVolume(tracks, 1);
+    });
+  }, [atApi]);
+  // Solo, mute and master volume; solo and mute start clean when the tracks change.
+  const mixer = useMixer(atApi, score?.tracks.map(t => t.name).join('\n') ?? '');
   const digits = useRef<{ text: string; timer: number }>({ text: '', timer: 0 });
 
   const text = history.texts[history.index] ?? '';
@@ -284,6 +314,15 @@ export function EditorPage() {
       // apply already parsed this text to check it; reuse that instead of parsing again.
       const fresh = parsed.current?.text === text ? parsed.current.score : importAlphaTex(text);
       parsed.current = null;
+      // Only track volumes changed (a fader, or undo/redo of one): nothing to draw, and a
+      // new score would reload the MIDI and stop playback. Update the loaded score instead.
+      if (atApi.score && onlyVolumesDiffer(atApi.score, fresh, renderedText.current)) {
+        renderedText.current = text;
+        fresh.tracks.forEach((t, i) => (atApi.score!.tracks[i]!.playbackInfo.volume = t.playbackInfo.volume));
+        setVolumes(fresh.tracks.map(t => t.playbackInfo.volume));
+        playVolumes(atApi);
+        return;
+      }
       renderedText.current = text;
       const last = fresh.tracks.length - 1;
       if (trackIndex > last) {
@@ -293,6 +332,7 @@ export function EditorPage() {
         return;
       }
       setScore(fresh);
+      setVolumes(fresh.tracks.map(t => t.playbackInfo.volume));
       // Only the drawn copy changes: edits re-read the text, so nothing here is saved.
       applyStaves(fresh, staves);
       atApi.renderScore(fresh, [trackIndex], { reuseViewport: true });
@@ -860,7 +900,29 @@ export function EditorPage() {
             </Tool>
           </div>
         }
-        left={<StavesToggle staves={staves} onChange={setStaves} tabUnavailable={!tabPossible} />}
+        left={
+          <>
+            <StavesToggle staves={staves} onChange={setStaves} tabUnavailable={!tabPossible} />
+            <Mixer
+              tracks={tracks}
+              mixer={mixer}
+              volumes={volumes}
+              onVolumeInput={(index, volume) => {
+                const track = atApi?.score?.tracks[index];
+                const was = baked.current[index];
+                if (atApi && track && was) atApi.changeTrackVolume([track], volume / was);
+              }}
+              onVolumeCommit={(index, volume) => {
+                const name = tracks[index]?.name ?? `Track ${index + 1}`;
+                setVolumes(v => v.map((old, i) => (i === index ? volume : old)));
+                if (!apply(s => setTrackVolume(s, index, volume), `Set ${name} volume to ${toPercent(volume)} %`)) {
+                  setVolumes(score?.tracks.map(t => t.playbackInfo.volume) ?? []);
+                  if (atApi) playVolumes(atApi);
+                }
+              }}
+            />
+          </>
+        }
         right={
           <div className="inspector">
             <p className="inspector__position" aria-live="polite">

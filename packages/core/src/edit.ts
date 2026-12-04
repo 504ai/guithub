@@ -1007,3 +1007,32 @@ export function renameTrack(score: Score, trackIndex: number, name: string): voi
   track.name = trimmed;
   track.shortName = trimmed;
 }
+
+/** The highest track volume a song file stores; 16 is full volume. */
+export const MAX_TRACK_VOLUME = 16;
+
+/** Sets the track's mixer volume, 0 to 16 as song files store it. Only playback changes. */
+export function setTrackVolume(score: Score, trackIndex: number, volume: number): void {
+  const track = trackAt(score, trackIndex);
+  if (!Number.isInteger(volume) || volume < 0 || volume > MAX_TRACK_VOLUME) {
+    throw new EditError(`A track's volume runs from 0 to ${MAX_TRACK_VOLUME}.`);
+  }
+  track.playbackInfo.volume = volume;
+}
+
+/**
+ * Whether `next` differs from `shown` (a score read from `shownText`) only in track
+ * volumes, so the editor can update the loaded score instead of drawing a new one (which
+ * would stop playback). Checked by giving `next` the shown volumes for a moment and
+ * comparing it with `shownText` as exportAlphaTex writes it: the text a version was
+ * loaded with can be laid out differently. `next` is left as it was.
+ */
+export function onlyVolumesDiffer(shown: Score, next: Score, shownText: string): boolean {
+  if (shown.tracks.length !== next.tracks.length) return false;
+  const wanted = next.tracks.map(t => t.playbackInfo.volume);
+  if (wanted.every((v, i) => v === shown.tracks[i]!.playbackInfo.volume)) return false;
+  next.tracks.forEach((t, i) => (t.playbackInfo.volume = shown.tracks[i]!.playbackInfo.volume));
+  const same = exportAlphaTex(next) === exportAlphaTex(importAlphaTex(shownText));
+  next.tracks.forEach((t, i) => (t.playbackInfo.volume = wanted[i]!));
+  return same;
+}
