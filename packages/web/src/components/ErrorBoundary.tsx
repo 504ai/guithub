@@ -2,9 +2,10 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 /**
  * Catches an error thrown while a page draws, which would otherwise leave a blank page,
- * and says what happened instead. The editor saves a draft after each edit it has drawn, so
- * reloading loses at most the edit that failed. Shell keys it by path, so moving to another
- * page starts clean.
+ * and says what happened instead. The editor saves a draft as soon as an edit changes the
+ * text, before the new score is drawn, so the draft can hold the very edit that failed:
+ * restoring it may stop the page again, and then the draft has to be discarded. Shell keys
+ * it by path, so moving to another page starts clean.
  */
 export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   override state: { error: Error | null } = { error: null };
@@ -25,8 +26,8 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
         <div className="error-banner page-error" role="alert">
           <h1 className="page-error__title">This page stopped working</h1>
           <p>
-            Reload to carry on. In the editor, your edits up to the one before this are kept as a
-            draft, and the editor offers them again when it reopens.
+            Reload to carry on. In the editor, your unsaved edits are kept as a draft. If restoring
+            them stops the page again, choose <strong>Discard them</strong> instead.
           </p>
           <p className="page-error__detail mono">{error.message}</p>
           <button type="button" className="btn btn--primary" onClick={() => window.location.reload()}>
