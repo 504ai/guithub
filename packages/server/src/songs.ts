@@ -3,6 +3,7 @@ import * as alphaTab from '@coderline/alphatab';
 import {
   canonicalizeScore,
   barFileContent,
+  exportAlphaTex,
   importAlphaTex,
   soundsSame,
   toAlphaTex,
@@ -85,8 +86,8 @@ export interface CommitVersionInput {
   readonly author: CommitIdentity;
   readonly when?: Date;
   readonly source?: VersionSource;
-  /** Refuse with 409 unless the song's tip is still this commit (edits started from it). */
-  readonly expectedParent?: string;
+  /** Refuse with 409 unless the song's tip is still this commit (edits started from it); null: the song has no versions. */
+  readonly expectedParent?: string | null;
 }
 
 export interface CommitVersionResult {
@@ -103,6 +104,15 @@ export interface CommitVersionResult {
 // ---------------------------------------------------------------------------
 // Parsing
 // ---------------------------------------------------------------------------
+
+/** alphaTex for a song started from scratch: one guitar track in standard tuning, one empty bar. */
+export function blankAlphaTex(title: string, artist: string): string {
+  const score = importAlphaTex('. \\track "Guitar" \\tuning e4 b3 g3 d3 a2 e2 \\instrument 25 \\ts 4 4 :1 r |');
+  // Set on the model, not spliced into the text, so the exporter escapes them.
+  score.title = title;
+  score.artist = artist;
+  return exportAlphaTex(score);
+}
 
 export function extensionOf(filename: string): string {
   const dot = filename.lastIndexOf('.');

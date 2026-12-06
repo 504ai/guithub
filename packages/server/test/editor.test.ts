@@ -300,6 +300,18 @@ describe('editing in the browser', () => {
     expect((await call(carol, 'POST', `/api/songs/${slug}/editable`)).statusCode).toBe(404);
   });
 
+  it('starts a song with no versions from a blank tab, once', async () => {
+    const alice = await user('alice', true);
+    const slug = await createSong(alice, 'From "Nothing"');
+    const opened = await call(alice, 'POST', `/api/songs/${slug}/editable`);
+    expect(opened.statusCode).toBe(200);
+    expect(opened.json().atex).toContain('\\title "From \\"Nothing\\""');
+    expect(opened.json().atex).toContain('\\tuning (E4 B3 G3 D3 A2 E2)');
+    expect((await call(alice, 'POST', `/api/songs/${slug}/editable`)).json().commit).toBe(opened.json().commit);
+    const versions = (await call(alice, 'GET', `/api/songs/${slug}`)).json().versions as Array<{ message: string }>;
+    expect(versions.map(v => v.message)).toEqual(['Started from scratch']);
+  });
+
   it('converts an old song once, and blame keeps crediting the people who wrote it', async () => {
     const alice = await user('alice', true);
     const slug = await createSong(alice, 'Heirloom');

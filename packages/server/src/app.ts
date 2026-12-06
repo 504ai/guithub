@@ -75,6 +75,7 @@ import {
   CONVERSION_AUTHOR,
   MAIN_REF,
   UploadError,
+  blankAlphaTex,
   commitVersion,
   readAlphaTexAt,
   readCanonicalAt,
@@ -553,6 +554,30 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   }
 
+  /** Makes a song's first version a blank tab, so it can be written in the editor. Returns the tip. */
+  async function startFromScratch(song: OwnedSongRow, user: PublicUser): Promise<string> {
+    const repoDir = repoDirFor(dataDir, song.id);
+    try {
+      const result = await commitVersion({
+        repoDir,
+        bytes: Buffer.from(blankAlphaTex(song.title, song.artist), 'utf8'),
+        filename: 'song.atex',
+        message: 'Started from scratch',
+        author: { name: user.displayName, email: user.email },
+        source: 'edit',
+        expectedParent: null
+      });
+      recordVersion(db, song.id, result, user.id);
+      return result.commit;
+    } catch (error) {
+      // Someone else's first version (an upload, or a double click) landed first: edit that.
+      if (!(error instanceof UploadError)) throw error;
+      const tip = await resolveRef(repoDir, MAIN_REF);
+      if (!tip) throw error;
+      return tip;
+    }
+  }
+
   app.get('/api/songs', async (request, reply) => {
     const user = requireUser(request, reply);
     if (!user) return;
@@ -673,8 +698,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     await convertIfNeeded(song, user.id);
     const repoDir = repoDirFor(dataDir, song.id);
-    const tip = await resolveRef(repoDir, MAIN_REF);
-    if (!tip) return reply.code(409).send({ error: 'Upload a first version before editing.' });
+    const tip = (await resolveRef(repoDir, MAIN_REF)) ?? (await startFromScratch(song, user));
     const atex = await readAlphaTexAt(repoDir, tip);
     if (atex === null) {
       return reply.code(422).send({
