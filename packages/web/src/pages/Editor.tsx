@@ -230,7 +230,13 @@ export function EditorPage() {
   }, [atApi]);
   // Solo, mute and master volume; solo and mute start clean when the tracks change.
   const mixer = useMixer(atApi, score?.tracks.map(t => t.name).join('\n') ?? '');
-  const digits = useRef<{ text: string; timer: number }>({ text: '', timer: 0 });
+  // `queued`: frets committed but not yet applied (they wait a frame for their overlay).
+  const digits = useRef<{ text: string; timer: number; queued: number; flush: (() => void) | null }>({
+    text: '',
+    timer: 0,
+    queued: 0,
+    flush: null
+  });
 
   const text = history.texts[history.index] ?? '';
   const dirty = history.index > 0;
@@ -333,6 +339,14 @@ export function EditorPage() {
       }
       setScore(fresh);
       setVolumes(fresh.tracks.map(t => t.playbackInfo.volume));
+      // Undo can take away the bar or beat the cursor is on: move it to the nearest one left.
+      setCursor(c => {
+        const bars = fresh.tracks[c.track]?.staves[c.staff]?.bars ?? [];
+        const bar = Math.max(0, Math.min(c.bar, bars.length - 1));
+        const beats = bars[bar]?.voices[c.voice]?.beats.length ?? 1;
+        const beat = bar < c.bar ? beats - 1 : Math.min(c.beat, beats - 1);
+        return bar === c.bar && beat === c.beat ? c : { ...c, bar, beat };
+      });
       // Only the drawn copy changes: edits re-read the text, so nothing here is saved.
       applyStaves(fresh, staves);
       atApi.renderScore(fresh, [trackIndex], { reuseViewport: true });
@@ -395,6 +409,8 @@ export function EditorPage() {
     [atApi]
   );
   useEffect(drawCursor, [drawCursor]);
+  // Moving on ends a fret waiting for its second digit, so 2 → 2 types two 2s, not a 22.
+  useEffect(() => digits.current.flush?.(), [cursor.track, cursor.staff, cursor.bar, cursor.beat, cursor.string]);
 
   // The playback line shows only while playing; the edit cursor only while not.
   const [playing, setPlaying] = useState(false);
@@ -664,11 +680,15 @@ export function EditorPage() {
       const label = d.text;
       if (at) setPending(p => [...p.filter(o => o.x !== at.x || o.y !== at.y), { ...at, label, bar: cursor.bar }]);
       const commit = () => {
+        window.clearTimeout(d.timer);
+        d.flush = null;
         const fret = Number(d.text);
         d.text = '';
+        d.queued += 1;
         // A frame later, so the overlay paints before the edit's ~0.2 s of work.
         requestAnimationFrame(() =>
           window.setTimeout(() => {
+            d.queued -= 1;
             typeFret(fret);
             // Refused (or no change): nothing will render, so drop the overlay now.
             if (renderedText.current === textRef.current) setPending([]);
@@ -677,7 +697,10 @@ export function EditorPage() {
       };
       // Two digits within half a second make 10-24; one digit commits after the pause.
       if (d.text.length === 2 || Number(d.text) > 2) commit();
-      else d.timer = window.setTimeout(commit, SECOND_DIGIT_MS);
+      else {
+        d.timer = window.setTimeout(commit, SECOND_DIGIT_MS);
+        d.flush = commit;
+      }
       return;
     }
     const handled = (() => {
@@ -695,9 +718,28 @@ export function EditorPage() {
         case event.key === 'ArrowLeft':
           move(-1);
           return true;
-        case event.key === 'ArrowRight':
-          move(1);
+        case event.key === 'ArrowRight': {
+          // Past the song's last beat, as in Guitar Pro: after a note, a new beat of its
+          // length (a new bar once this one is full); after an empty beat, a new bar.
+          // Decided on the newest text (the drawn score lags), counting a fret still being typed.
+          const fresh = cursor.bar >= barCount - 1 && textRef.current ? importAlphaTex(textRef.current) : null;
+          const last = fresh && cursor.bar === fresh.masterBars.length - 1 ? beatAt(fresh, cursor) : null;
+          if (last && last.index === last.voice.beats.length - 1) {
+            const { actual, expected } = barLength(fresh!, barPos);
+            if ((last.notes.length > 0 || digits.current.text || digits.current.queued) && actual < expected) addBeat();
+            else {
+              // The new bar's beat takes the last beat's length, as a new beat does.
+              const at = cursor.bar + 1;
+              const pos = { ...cursor, bar: at, beat: 0 };
+              const op: Op = s => {
+                insertBar(s, at);
+                setDuration(s, pos, last.duration);
+              };
+              if (apply(op, `Inserted bar ${at + 1}`)) setCursor(c => ({ ...c, bar: at, beat: 0 }));
+            }
+          } else move(1);
           return true;
+        }
         case event.key === 'ArrowUp' && event.altKey:
         case event.key === 'ArrowDown' && event.altKey: {
           const to = cursor.string + (event.key === 'ArrowUp' ? 1 : -1);
@@ -1186,7 +1228,7 @@ const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[]
     title: 'Notes',
     keys: [
       ['0–24', 'Type a fret on the string under the cursor'],
-      ['← →', 'Previous or next beat'],
+      ['← →', 'Previous or next beat; → at the end adds a beat, then a bar'],
       ['↑ ↓', 'String above or below'],
       ['Alt+↑ Alt+↓', 'Move the note to another string'],
       ['Delete', 'Remove the note'],
