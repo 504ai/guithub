@@ -48,6 +48,7 @@ import {
   setTimeSignature,
   onlyVolumesDiffer,
   setTrackVolume,
+  setProgram,
   setTuning,
   toggleDot,
   toggleNoteEffect,
@@ -900,12 +901,30 @@ describe('tracks', () => {
     expect(canon(score).tracks).toEqual(canon(importAlphaTex(SONG_A)).tracks);
   });
 
+  it('setTuning adds and drops low strings, notes keep their strings from the top', () => {
+    const six = [...importAlphaTex(SONG_A).tracks[0]!.staves[0]!.tuning];
+    const seven = [...six, six[5]! - 5];
+    const score = applied(SONG_A, s => setTuning(s, 0, seven));
+    expect(score.tracks[0]!.staves[0]!.tuning).toEqual(seven);
+    expect(canon(score).tracks).toEqual(canon(importAlphaTex(SONG_A)).tracks);
+    const back = applied(exportAlphaTex(score), s => setTuning(s, 0, six));
+    expect(exportAlphaTex(back)).toBe(exportAlphaTex(importAlphaTex(SONG_A)));
+  });
+
   it('setTuning refusals', () => {
-    refused(SONG_A, s => setTuning(s, 0, [64, 59, 55, 50, 45]));
-    refused(SONG_A, s => setTuning(s, 1, [43, 38, 33]));
+    expect(() => setTuning(importAlphaTex(SONG_A), 0, [64, 59, 55, 50, 45])).toThrow(
+      'Move or delete the notes on the strings being removed first.'
+    );
     refused(SONG_A, s => setTuning(s, 1, [43, 38, 33, 200]));
     refused(SONG_A, s => setTuning(s, 5, STANDARD));
     expect(() => setTuning(importAlphaTex(SONG_B), 1, STANDARD)).toThrow("Drum tracks don't have a tuning.");
+  });
+
+  it('setProgram changes the instrument and survives a save', () => {
+    const score = applied(SONG_A, s => setProgram(s, 0, 30));
+    expect(score.tracks[0]!.playbackInfo.program).toBe(30);
+    refused(SONG_A, s => setProgram(s, 0, 128));
+    expect(() => setProgram(importAlphaTex(SONG_B), 1, 0)).toThrow("Drum tracks don't have an instrument to choose.");
   });
 
   it('renameTrack renames and keeps names unique', () => {

@@ -941,16 +941,38 @@ export function removeTrack(score: Score, trackIndex: number): void {
   refinish(score);
 }
 
-/** Retunes the track, same string count only. Frets stay, so the sounding notes change (as in Guitar Pro). */
+/**
+ * Retunes the track. Frets stay, so the sounding notes change (as in Guitar Pro). A new
+ * string count adds or drops strings at the low end (6 to 7-string, 4 to 5-string bass),
+ * so every note keeps its string counted from the top; notes on a dropped string refuse.
+ */
 export function setTuning(score: Score, trackIndex: number, tuning: number[]): void {
   const track = trackAt(score, trackIndex);
   if (track.isPercussion) throw new EditError("Drum tracks don't have a tuning.");
   checkTuning(tuning);
   const count = track.staves[0]!.tuning.length;
-  if (tuning.length !== count) throw new EditError(`This track has ${count} strings; the tuning needs ${count} notes.`);
-  for (const staff of track.staves) {
-    if (staff.tuning.length === count) staff.stringTuning = tuningOf(tuning);
+  const shift = tuning.length - count;
+  const staves = track.staves.filter(staff => staff.tuning.length === count);
+  const notes = notesOf(score).filter(n => staves.includes(n.beat.voice.bar.staff));
+  if (shift < 0 && notes.some(n => n.string + shift < 1)) {
+    throw new EditError('Move or delete the notes on the strings being removed first.');
   }
+  for (const staff of staves) staff.stringTuning = tuningOf(tuning);
+  if (shift === 0) return;
+  for (const n of notes) n.beat.noteStringLookup.delete(n.string);
+  for (const n of notes) {
+    n.string += shift;
+    n.beat.noteStringLookup.set(n.string, n);
+  }
+  refinish(score);
+}
+
+/** Sets the track's General MIDI instrument (zero-based program). Only playback changes. */
+export function setProgram(score: Score, trackIndex: number, program: number): void {
+  const track = trackAt(score, trackIndex);
+  if (track.isPercussion) throw new EditError("Drum tracks don't have an instrument to choose.");
+  checkMidi(program, 'The instrument');
+  track.playbackInfo.program = program;
 }
 
 /** Renames the track. alphaTex also stores a short name; it follows the name. */
