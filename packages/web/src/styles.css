@@ -1015,6 +1015,12 @@ select {
 .shortcuts__head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .shortcuts__head h2 { margin: 0; font-size: 18px; }
 .shortcuts__intro { margin: 6px 0 18px; color: var(--text-dim); font-size: 14px; max-width: 64ch; }
+.track-dialog { width: min(440px, calc(100vw - 32px)); }
+.track-dialog__fields { display: grid; gap: 10px; margin: 16px 0; }
+.track-dialog__strings { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 6px 12px; margin: 0; padding: 0; border: 0; }
+.track-dialog__strings legend { margin-bottom: 6px; padding: 0; }
+.track-dialog__error { margin: 0 0 12px; color: var(--banner-error-text); font-size: 13px; }
+.track-dialog__actions { display: flex; justify-content: flex-end; gap: 8px; }
 .shortcuts__groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px 32px; }
 .shortcuts h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 .shortcuts dl { margin: 0; }

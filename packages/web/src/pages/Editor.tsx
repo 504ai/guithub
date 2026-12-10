@@ -53,9 +53,11 @@ import {
   setTimeSignature,
   onlyVolumesDiffer,
   setTrackVolume,
+  setProgram,
   setTuning
 } from '@guithub/core';
 import { ApiError, api } from '../api.js';
+import { GM_INSTRUMENTS } from '../gm.js';
 import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { Tool } from '../components/Tool.js';
@@ -247,6 +249,7 @@ export function EditorPage() {
   const [loadError, setLoadError] = useState('');
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState('');
+  const [trackDialog, setTrackDialog] = useState(false);
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [newTrack, setNewTrack] = useState({ name: '', tuning: 0 });
@@ -756,8 +759,21 @@ export function EditorPage() {
   };
 
   const trackHere = score?.tracks[cursor.track];
-  const tuningHere = trackHere?.staves[0]?.tuning ?? [];
-  const tuningPreset = TUNINGS.findIndex(t => t.notes.join() === tuningHere.join());
+  const saveTrack = (draft: TrackDraft): boolean => {
+    if (!trackHere) return false;
+    const before = trackHere.staves[0]!.tuning;
+    const retuned = draft.tuning.join() !== before.join();
+    const saved = apply(s => {
+      renameTrack(s, cursor.track, draft.name);
+      if (trackHere.isPercussion) return;
+      setProgram(s, cursor.track, draft.program);
+      if (retuned) setTuning(s, cursor.track, draft.tuning);
+    }, `Track settings: ${draft.name.trim()}`);
+    // Notes keep their string counted from the top, so the cursor shifts with them.
+    const shift = draft.tuning.length - before.length;
+    if (saved && shift) setCursor(c => ({ ...c, string: Math.min(draft.tuning.length, Math.max(1, c.string + shift)) }));
+    return saved;
+  };
   const createTrack = () => {
     const { notes } = TUNINGS[newTrack.tuning]!;
     const index = score?.tracks.length ?? 0;
@@ -1246,38 +1262,9 @@ export function EditorPage() {
                 </div>
               )}
               <div role="group" aria-label="Track" className="inspector__fields">
-                <CommitField
-                  label={<span className="inspector__label">Name</span>}
-                  aria-label="Track name"
-                  title="Track name"
-                  maxLength={MAX_TRACK_NAME_LENGTH}
-                  value={trackHere?.name ?? ''}
-                  onCommit={value => apply(s => renameTrack(s, cursor.track, value), `Renamed the track to ${value.trim()}`)}
-                />
-                <label className="player-bar__field">
-                  <span className="inspector__label">Tuning</span>
-                  <select
-                    aria-label="Tuning"
-                    title="Tuning (frets stay, so the pitch changes)"
-                    value={tuningPreset}
-                    disabled={!trackHere || trackHere.isPercussion}
-                    onChange={event => {
-                      const preset = TUNINGS[Number(event.target.value)];
-                      if (preset) apply(s => setTuning(s, cursor.track, preset.notes), `Tuning: ${preset.name}`);
-                    }}
-                  >
-                    {tuningPreset < 0 && (
-                      <option value={-1}>{trackHere?.isPercussion ? 'drums' : tuningLabel(tuningHere)}</option>
-                    )}
-                    {TUNINGS.map((t, i) =>
-                      t.notes.length === tuningHere.length ? (
-                        <option key={t.name} value={i}>
-                          {t.name} ({tuningLabel(t.notes)})
-                        </option>
-                      ) : null
-                    )}
-                  </select>
-                </label>
+                <button type="button" className="btn btn--small" onClick={() => setTrackDialog(true)} disabled={!trackHere}>
+                  Track settings…
+                </button>
                 <button type="button" className="btn btn--small inspector__remove" onClick={deleteTrack} disabled={tracks.length <= 1}>
                   Remove this track
                 </button>
@@ -1369,6 +1356,18 @@ export function EditorPage() {
       </ScoreLayout>
 
       <ShortcutsDialog dialogRef={helpRef} onClose={() => surfaceRef.current?.focus()} />
+      {trackDialog && trackHere && (
+        <TrackDialog
+          key={cursor.track}
+          track={trackHere}
+          status={status}
+          onSave={saveTrack}
+          onClose={() => {
+            setTrackDialog(false);
+            surfaceRef.current?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1429,8 +1428,7 @@ const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[]
 
 /**
  * The editor's keyboard shortcuts. A native <dialog>, so Escape, focus trapping and the
- * backdrop come from the browser. Bar and track fields apply on Enter or when you leave
- * them; tempo, time and key last until the next bar that changes them.
+ * backdrop come from the browser. Bar fields apply on Enter or when you leave them; tempo, time and key last until the next bar that changes them.
  */
 function ShortcutsDialog({
   dialogRef,
@@ -1455,8 +1453,8 @@ function ShortcutsDialog({
         </button>
       </div>
       <p className="shortcuts__intro">
-        Click a note or beat in the tab, then type. Bar and track fields apply on Enter or when
-        you leave the field; tempo, time and key last until the next bar that changes them.
+        Click a note or beat in the tab, then type. Bar fields apply on Enter or when you leave
+        the field; tempo, time and key last until the next bar that changes them.
       </p>
       <div className="shortcuts__groups">
         {SHORTCUTS.map(group => (
@@ -1478,6 +1476,171 @@ function ShortcutsDialog({
           </section>
         ))}
       </div>
+    </dialog>
+  );
+}
+
+interface TrackDraft {
+  name: string;
+  program: number;
+  /** MIDI notes, highest string first. */
+  tuning: number[];
+}
+
+/** "E4" for MIDI 64, the octave numbering alphaTex writes. */
+const noteName = (midi: number) => `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
+const MIDI_NOTES = [...Array(128).keys()];
+const STRING_COUNTS = [4, 5, 6, 7, 8];
+
+/**
+ * Name, instrument, string count and tuning of a track, saved together as one edit (one
+ * undo step). A native <dialog> like the shortcuts one; it mounts open and unmounts on close.
+ */
+function TrackDialog({
+  track,
+  status,
+  onSave,
+  onClose
+}: {
+  track: alphaTab.model.Track;
+  status: string;
+  onSave: (draft: TrackDraft) => boolean;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [draft, setDraft] = useState<TrackDraft>({
+    name: track.name,
+    program: track.playbackInfo.program,
+    tuning: [...(track.staves[0]?.tuning ?? [])]
+  });
+  const [failed, setFailed] = useState(false);
+  useEffect(() => ref.current?.showModal(), []);
+  const drums = track.isPercussion;
+  const preset = TUNINGS.findIndex(t => t.notes.join() === draft.tuning.join());
+  const counts = STRING_COUNTS.includes(draft.tuning.length) ? STRING_COUNTS : [draft.tuning.length, ...STRING_COUNTS];
+  // Strings come and go at the low end; a new one sits a fourth below the lowest.
+  const setCount = (n: number) =>
+    setDraft(d => {
+      const tuning = d.tuning.slice(0, n);
+      while (tuning.length < n) tuning.push(Math.max(0, tuning[tuning.length - 1]! - 5));
+      return { ...d, tuning };
+    });
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (onSave(draft)) ref.current?.close();
+    else setFailed(true);
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      className="shortcuts track-dialog"
+      aria-labelledby="track-dialog-title"
+      onClose={onClose}
+      onClick={event => event.target === event.currentTarget && ref.current?.close()}
+    >
+      <form onSubmit={save}>
+        <div className="shortcuts__head">
+          <h2 id="track-dialog-title">Track settings</h2>
+        </div>
+        <div className="track-dialog__fields">
+          <label className="player-bar__field">
+            <span className="inspector__label">Name</span>
+            <input
+              required
+              maxLength={MAX_TRACK_NAME_LENGTH}
+              value={draft.name}
+              onChange={event => setDraft(d => ({ ...d, name: event.target.value }))}
+            />
+          </label>
+          <label className="player-bar__field">
+            <span className="inspector__label">Instrument</span>
+            <select
+              value={draft.program}
+              disabled={drums}
+              onChange={event => setDraft(d => ({ ...d, program: Number(event.target.value) }))}
+            >
+              {drums ? (
+                <option>Drums</option>
+              ) : (
+                GM_INSTRUMENTS.map((name, i) => (
+                  <option key={i} value={i}>
+                    {name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+          {!drums && (
+            <>
+              <label className="player-bar__field">
+                <span className="inspector__label">Strings</span>
+                <select value={draft.tuning.length} onChange={event => setCount(Number(event.target.value))}>
+                  {counts.map(n => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="player-bar__field">
+                <span className="inspector__label">Tuning</span>
+                <select
+                  value={preset}
+                  onChange={event => {
+                    const chosen = TUNINGS[Number(event.target.value)];
+                    if (chosen) setDraft(d => ({ ...d, tuning: [...chosen.notes] }));
+                  }}
+                >
+                  {preset < 0 && <option value={-1}>Custom ({tuningLabel(draft.tuning)})</option>}
+                  {TUNINGS.map((t, i) =>
+                    t.notes.length === draft.tuning.length ? (
+                      <option key={t.name} value={i}>
+                        {t.name} ({tuningLabel(t.notes)})
+                      </option>
+                    ) : null
+                  )}
+                </select>
+              </label>
+              <fieldset className="track-dialog__strings">
+                <legend className="inspector__label">Strings, highest first (frets stay, so the pitch changes)</legend>
+                {draft.tuning.map((note, i) => (
+                  <label key={i} className="player-bar__field">
+                    <span className="inspector__label">{i + 1}</span>
+                    <select
+                      aria-label={`String ${i + 1}`}
+                      value={note}
+                      onChange={event => {
+                        const value = Number(event.target.value);
+                        setDraft(d => ({ ...d, tuning: d.tuning.map((n, j) => (j === i ? value : n)) }));
+                      }}
+                    >
+                      {MIDI_NOTES.map(n => (
+                        <option key={n} value={n}>
+                          {noteName(n)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </fieldset>
+            </>
+          )}
+        </div>
+        {failed && status && (
+          <p className="track-dialog__error" role="alert">
+            {status}
+          </p>
+        )}
+        <div className="track-dialog__actions">
+          <button type="button" className="btn btn--small" onClick={() => ref.current?.close()}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn--small btn--primary">
+            Save
+          </button>
+        </div>
+      </form>
     </dialog>
   );
 }
