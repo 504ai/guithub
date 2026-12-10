@@ -64,7 +64,7 @@ export function SongsPage() {
       ) : songs.length === 0 ? (
         <div className="empty">
           <p>No songs yet.</p>
-          <p>Create one, then upload a Guitar Pro file to start its history.</p>
+          <p>Create one, then upload a Guitar Pro file or start from a blank tab.</p>
         </div>
       ) : (
         groupByOwner(songs).map(([owner, group]) => (

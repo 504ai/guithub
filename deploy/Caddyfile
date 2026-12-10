@@ -5,6 +5,11 @@
 	email {$ACME_EMAIL}
 }
 
+# www is only an alias: send it to the canonical host (issue #44).
+www.{$GUITHUB_DOMAIN} {
+	redir https://{$GUITHUB_DOMAIN}{uri} permanent
+}
+
 {$GUITHUB_DOMAIN} {
 	encode gzip
 
