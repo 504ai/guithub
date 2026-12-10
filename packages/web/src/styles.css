@@ -551,6 +551,8 @@ select {
    display: alphaTab scrolls to a playback cursor that has no position. */
 .at-cursor-bar { visibility: hidden; }
 .at-cursor-beat { background: var(--accent); width: 3px; }
+/* The editor's selection, drawn by alphaTab's playback-range highlight. */
+.at-selection div { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .at-highlight * { fill: var(--accent); stroke: var(--accent); }
 
 /* Editor */

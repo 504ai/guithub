@@ -12,12 +12,23 @@ import {
   DURATIONS,
   barLength,
   copyBar,
+  copyRange,
+  beatsInRange,
+  clearRange,
+  deleteRange,
+  pasteClip,
+  setRangeDuration,
+  shiftFrets,
+  toggleRangeDot,
+  toggleRangeEffect,
+  toggleRangeTriplet,
+  type BeatPosition,
+  type BeatRange,
   deleteBar,
   deleteBeat,
   durationName,
   insertBar,
   insertBeat,
-  pasteBar,
   setDuration,
   toggleDot,
   toggleTriplet,
@@ -165,6 +176,22 @@ function stringLines(beat: alphaTab.rendering.BeatBounds): number[] {
   return Array.from({ length: strings + 1 }, (_, s) => y + ((strings - s) * h) / Math.max(1, strings - 1));
 }
 
+/** "Bars 3–5 · 12 beats selected" for the rail. */
+function selectionText(beats: alphaTab.model.Beat[]): string {
+  const bars = beats.map(b => b.voice.bar.index + 1);
+  const first = Math.min(...bars);
+  const last = Math.max(...bars);
+  const where = first === last ? `Bar ${first}` : `Bars ${first}–${last}`;
+  return `${where} · ${beats.length} beat${beats.length === 1 ? '' : 's'} selected`;
+}
+
+/** The beat part of a cursor or note position. */
+function beatOf(p: BeatPosition): BeatPosition {
+  return { track: p.track, staff: p.staff, bar: p.bar, voice: p.voice, beat: p.beat };
+}
+const sameBeat = (a: BeatPosition, b: BeatPosition) =>
+  a.track === b.track && a.staff === b.staff && a.voice === b.voice && a.bar === b.bar && a.beat === b.beat;
+
 /**
  * A beat's bounds on its tablature stave. With notation shown too, alphaTab registers the
  * beat once per stave, notation first, so the tab stave's bounds are the last ones.
@@ -211,6 +238,11 @@ export function EditorPage() {
     }
   };
   const [cursor, setCursor] = useState<Cursor>({ track: 0, staff: 0, bar: 0, voice: 0, beat: 0, string: 1 });
+  // The fixed end of a selection; the cursor is the end that moves. Null: no selection.
+  const [anchor, setAnchor] = useState<BeatPosition | null>(null);
+  // The newest cursor, for alphaTab's mouse handlers, which are set up once per instance.
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
   const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [loadError, setLoadError] = useState('');
   const [message, setMessage] = useState('');
@@ -459,8 +491,12 @@ export function EditorPage() {
     // Clicking between notes picks the string line nearest the mouse.
     let mouseY = NaN;
     const mount = mountRef.current;
+    // Shift+click extends the selection from the cursor; a drag selects from where it began.
+    let shift = false;
+    let dragFrom: BeatPosition | null = null;
     const track = (event: MouseEvent) => {
       if (mount) mouseY = event.clientY - mount.getBoundingClientRect().top;
+      shift = event.shiftKey;
     };
     mount?.addEventListener('mousedown', track, true);
     const offBeat = atApi.beatMouseDown.on(beat => {
@@ -473,15 +509,55 @@ export function EditorPage() {
       lines?.forEach((y, s) => {
         if (s > 0 && (string === undefined || Math.abs(y - mouseY) < Math.abs(lines[string]! - mouseY))) string = s;
       });
-      setCursor(c => ({ ...c, ...position(beat), ...(string !== undefined && { string }) }));
+      const at = position(beat);
+      // Read now: the cursor is about to move to the clicked beat.
+      const from = beatOf(cursorRef.current);
+      if (shift) setAnchor(a => a ?? from);
+      else setAnchor(null);
+      dragFrom = shift ? null : at;
+      setCursor(c => ({ ...c, ...at, ...(string !== undefined && { string }) }));
       focus();
+    });
+    // alphaTab sends beatMouseMove only while the button is down.
+    const offMove = atApi.beatMouseMove.on(beat => {
+      const start = dragFrom;
+      const at = position(beat);
+      if (!start || sameBeat(start, at) || at.track !== start.track || at.voice !== start.voice) return;
+      setAnchor(start);
+      setCursor(c => ({ ...c, ...at }));
+    });
+    const offUp = atApi.beatMouseUp.on(() => {
+      dragFrom = null;
     });
     return () => {
       mount?.removeEventListener('mousedown', track, true);
       offNote();
       offBeat();
+      offMove();
+      offUp();
     };
   }, [atApi]);
+
+  // The selection, if the cursor has moved away from the anchor on the same voice.
+  const range: BeatRange | null =
+    anchor && anchor.track === cursor.track && anchor.staff === cursor.staff && anchor.voice === cursor.voice && !sameBeat(anchor, cursor)
+      ? { from: anchor, to: beatOf(cursor) }
+      : null;
+  const rangeKey = range ? JSON.stringify(range) : '';
+  // alphaTab draws it as its playback-range highlight (without setting a playback range),
+  // again after each render, which clears it.
+  useEffect(() => {
+    if (!atApi) return;
+    const draw = () => {
+      const at = (p: BeatPosition) => atApi.score?.tracks[p.track]?.staves[p.staff]?.bars[p.bar]?.voices[p.voice]?.beats[p.beat];
+      const ends = range ? [at(range.from), at(range.to)] : [];
+      if (ends[0] && ends[1]) atApi.highlightPlaybackRange(ends[0], ends[1]);
+      else atApi.clearPlaybackRangeHighlight();
+    };
+    draw();
+    return atApi.postRenderFinished.on(draw);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [atApi, rangeKey]);
 
   // Reads the newest text through a ref: a typed fret is applied a frame after the key
   // press (so its overlay paints first), possibly before React has re-rendered.
@@ -554,14 +630,55 @@ export function EditorPage() {
   const barCount = score?.masterBars.length ?? 0;
   const barPos = { track: cursor.track, staff: cursor.staff, bar: cursor.bar };
 
+  // The selection's beats (null if there is none, or it no longer fits the song).
+  const selected = (() => {
+    if (!score || !range) return null;
+    try {
+      return beatsInRange(score, range);
+    } catch {
+      return null;
+    }
+  })();
+  const sel = selected ? range : null;
+  const beatsWord = (n: number) => `${n} beat${n === 1 ? '' : 's'}`;
+  const selectionStart = (r: BeatRange): BeatPosition =>
+    r.from.bar < r.to.bar || (r.from.bar === r.to.bar && r.from.beat <= r.to.beat) ? r.from : r.to;
+
   const changeDuration = (duration: number) =>
-    apply(s => setDuration(s, cursor, duration), `Made it a ${durationName(duration)}`);
+    sel
+      ? apply(s => setRangeDuration(s, sel, duration), `Made ${beatsWord(selected!.length)} ${durationName(duration)}s`)
+      : apply(s => setDuration(s, cursor, duration), `Made it a ${durationName(duration)}`);
+  const clearNotes = (single: () => void) =>
+    sel ? apply(s => clearRange(s, sel), `Cleared ${beatsWord(selected!.length)}`) : single();
+  const toggleDotted = () =>
+    sel ? apply(s => toggleRangeDot(s, sel), 'Toggled dots') : apply(s => toggleDot(s, cursor), 'Toggled dot');
+  const toggleTriplets = () =>
+    sel
+      ? apply(s => toggleRangeTriplet(s, sel), 'Toggled triplets')
+      : apply(s => toggleTriplet(s, cursor), 'Toggled triplet');
+  /** Ctrl+↑/↓: every fret in the selection, or the note under the cursor, up or down one. */
+  const nudgeFrets = (delta: 1 | -1) => {
+    const word = delta > 0 ? 'up' : 'down';
+    if (sel) apply(s => shiftFrets(s, sel, delta), `Moved the frets ${word}`);
+    else {
+      const note = noteHere();
+      if (note) apply(s => setFret(s, cursor, note.fret + delta), `Fret ${note.fret + delta} on string ${shown(cursor.string)}`);
+    }
+  };
   const addBeat = () => {
     if (apply(s => insertBeat(s, cursor), 'Added a rest after this beat')) {
       setCursor(c => ({ ...c, beat: c.beat + 1 }));
     }
   };
   const removeBeat = () => {
+    if (sel) {
+      const start = selectionStart(sel);
+      if (apply(s => deleteRange(s, sel), `Deleted ${beatsWord(selected!.length)}`)) {
+        setAnchor(null);
+        setCursor(c => ({ ...c, ...start, beat: Math.max(0, start.beat - 1) }));
+      }
+      return;
+    }
     if (apply(s => deleteBeat(s, cursor), 'Deleted beat')) {
       setCursor(c => ({ ...c, beat: Math.max(0, c.beat - 1) }));
     }
@@ -577,20 +694,29 @@ export function EditorPage() {
       setCursor(c => ({ ...c, bar: Math.max(0, Math.min(c.bar, barCount - 2)), beat: 0 }));
     }
   };
+  // With a selection, copies it; without one, the cursor's bar.
   const copy = () => {
     if (!score) return;
     try {
-      sessionStorage.setItem(CLIP_KEY, JSON.stringify(copyBar(score, barPos)));
-      setStatus(`Copied bar ${cursor.bar + 1}`);
+      const clip = sel ? copyRange(score, sel) : copyBar(score, barPos);
+      sessionStorage.setItem(CLIP_KEY, JSON.stringify(clip));
+      const bars = new Set(selected?.map(b => b.voice.bar.index)).size;
+      setStatus(
+        !sel ? `Copied bar ${cursor.bar + 1}` : clip.beats ? `Copied ${beatsWord(selected!.length)}` : `Copied ${bars} bar${bars === 1 ? '' : 's'}`
+      );
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Could not copy that bar.');
+      setStatus(error instanceof Error ? error.message : 'Could not copy that.');
     }
   };
+  // Bars paste over bars from the cursor's bar; beats are inserted before the cursor.
   const paste = () => {
     const raw = sessionStorage.getItem(CLIP_KEY);
-    if (!raw) return setStatus('Copy a bar first.');
+    if (!raw) return setStatus('Copy a bar or a selection first.');
     const clip = JSON.parse(raw) as BarClip;
-    apply(s => pasteBar(s, barPos, clip), `Pasted into bar ${cursor.bar + 1}`);
+    const at = beatOf(cursor);
+    if (apply(s => pasteClip(s, clip.beats ? at : { ...at, voice: 0, beat: 0 }, clip), clip.beats ? `Pasted before beat ${cursor.beat + 1}` : `Pasted into bar ${cursor.bar + 1}`)) {
+      setAnchor(null);
+    }
   };
 
   const noteAtCursor = noteHere();
@@ -598,7 +724,9 @@ export function EditorPage() {
   // alphaTab bend values are quarter tones: 2 = half bend (1 semitone), 4 = full (2).
   const bendHere = Math.round((noteAtCursor?.maxBendPoint?.value ?? 0) / 2);
   const toggleEffect = (effect: NoteEffect) => {
-    if (effect === 'bend') {
+    // A selection takes the effect on or off as a whole (a bend is a full bend or none).
+    if (sel) apply(s => toggleRangeEffect(s, sel, effect), `${EFFECT_UI[effect].label} on the selection`);
+    else if (effect === 'bend') {
       const next = ((bendHere + 1) % 3) as 0 | 1 | 2;
       apply(s => setBend(s, cursor, next), ['Removed bend', 'Half bend', 'Full bend'][next]!);
     } else {
@@ -608,6 +736,7 @@ export function EditorPage() {
   };
 
   const selectTrack = (index: number) => {
+    setAnchor(null);
     setTrackIndex(index);
     setCursor({ track: index, staff: 0, bar: 0, voice: 0, beat: 0, string: 1 });
   };
@@ -715,10 +844,22 @@ export function EditorPage() {
         case mod && event.key.toLowerCase() === 'z':
           undo();
           return true;
+        case event.key === 'Escape' && anchor !== null:
+          setAnchor(null);
+          return true;
+        // Shift+arrows grow or shrink the selection from where it started.
+        case (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && event.shiftKey: {
+          const from = beatOf(cursor);
+          setAnchor(a => a ?? from);
+          move(event.key === 'ArrowLeft' ? -1 : 1);
+          return true;
+        }
         case event.key === 'ArrowLeft':
+          setAnchor(null);
           move(-1);
           return true;
         case event.key === 'ArrowRight': {
+          setAnchor(null);
           // Past the song's last beat, as in Guitar Pro: after a note, a new beat of its
           // length (a new bar once this one is full); after an empty beat, a new bar.
           // Decided on the newest text (the drawn score lags), counting a fret still being typed.
@@ -740,6 +881,9 @@ export function EditorPage() {
           } else move(1);
           return true;
         }
+        case (event.key === 'ArrowUp' || event.key === 'ArrowDown') && mod:
+          nudgeFrets(event.key === 'ArrowUp' ? 1 : -1);
+          return true;
         case event.key === 'ArrowUp' && event.altKey:
         case event.key === 'ArrowDown' && event.altKey: {
           const to = cursor.string + (event.key === 'ArrowUp' ? 1 : -1);
@@ -758,10 +902,10 @@ export function EditorPage() {
           removeBeat();
           return true;
         case event.key === 'Delete' || event.key === 'Backspace':
-          apply(s => deleteNote(s, cursor), 'Deleted note');
+          clearNotes(() => apply(s => deleteNote(s, cursor), 'Deleted note'));
           return true;
         case event.key === '.':
-          apply(s => toggleDot(s, cursor), 'Toggled dot');
+          toggleDotted();
           return true;
         case event.key === 'T' && event.shiftKey && !mod:
           toggleEffect('tie');
@@ -770,7 +914,7 @@ export function EditorPage() {
           toggleEffect(EFFECT_KEYS.get(event.key.toLowerCase())!);
           return true;
         case event.key.toLowerCase() === 't' && !mod:
-          apply(s => toggleTriplet(s, cursor), 'Toggled triplet');
+          toggleTriplets();
           return true;
         case event.key === 'Insert' || (event.key.toLowerCase() === 'i' && !mod):
           addBeat();
@@ -782,7 +926,7 @@ export function EditorPage() {
           paste();
           return true;
         case event.key.toLowerCase() === 'r' && !mod:
-          apply(s => setRest(s, cursor), 'Made a rest');
+          clearNotes(() => apply(s => setRest(s, cursor), 'Made a rest'));
           return true;
         default:
           return false;
@@ -890,8 +1034,8 @@ export function EditorPage() {
                 value={here?.fret ?? ''}
                 onChange={event => event.target.value !== '' && typeFret(Number(event.target.value))}
               />
-              <Tool name="Delete note" keys="Delete" onClick={() => apply(s => deleteNote(s, cursor), 'Deleted note')} disabled={!here}>⌫</Tool>
-              <Tool name="Make rest" keys="R" className="music" onClick={() => apply(s => setRest(s, cursor), 'Made a rest')}>𝄽</Tool>
+              <Tool name={sel ? 'Clear the selected notes' : 'Delete note'} keys="Delete" onClick={() => clearNotes(() => apply(s => deleteNote(s, cursor), 'Deleted note'))} disabled={!here && !sel}>⌫</Tool>
+              <Tool name={sel ? 'Make the selection rests' : 'Make rest'} keys="R" className="music" onClick={() => clearNotes(() => apply(s => setRest(s, cursor), 'Made a rest'))}>𝄽</Tool>
               <span className="editor__sep" />
               {DURATIONS.map((d, i) => (
                 <Tool
@@ -906,16 +1050,16 @@ export function EditorPage() {
                   {DURATION_SYMBOLS[i]}
                 </Tool>
               ))}
-              <Tool name="Dotted" keys="." className="music" aria-pressed={(beatHere?.dots ?? 0) > 0} onClick={() => apply(s => toggleDot(s, cursor), 'Toggled dot')}>♩.</Tool>
-              <Tool name="Triplet" keys="T" className="music" aria-pressed={beatHere?.tupletNumerator === 3} onClick={() => apply(s => toggleTriplet(s, cursor), 'Toggled triplet')}>♪³</Tool>
+              <Tool name="Dotted" keys="." className="music" aria-pressed={(beatHere?.dots ?? 0) > 0} onClick={toggleDotted}>♩.</Tool>
+              <Tool name="Triplet" keys="T" className="music" aria-pressed={beatHere?.tupletNumerator === 3} onClick={toggleTriplets}>♪³</Tool>
               <span className="editor__sep" />
               <Tool name="Add beat after this one" keys="I or Insert" className="music" onClick={addBeat}>+♩</Tool>
-              <Tool name="Delete beat" keys="Ctrl+Delete" className="music" onClick={removeBeat}>−♩</Tool>
+              <Tool name={sel ? 'Delete the selected beats' : 'Delete beat'} keys="Ctrl+Delete" className="music" onClick={removeBeat}>−♩</Tool>
               <Tool name="Insert bar before" onClick={() => addBar(false)}>+▯</Tool>
               <Tool name="Insert bar after" onClick={() => addBar(true)}>▯+</Tool>
               <Tool name="Delete bar" onClick={removeBar} disabled={barCount <= 1}>−▯</Tool>
-              <Tool name="Copy bar" keys="Ctrl+C" onClick={copy}>⧉</Tool>
-              <Tool name="Paste bar" keys="Ctrl+V" onClick={paste}>⎘</Tool>
+              <Tool name={sel ? 'Copy the selection' : 'Copy bar'} keys="Ctrl+C" onClick={copy}>⧉</Tool>
+              <Tool name="Paste" keys="Ctrl+V" onClick={paste}>⎘</Tool>
               <span className="editor__sep" />
             </div>
             <div className="editor__toolbar" role="toolbar" aria-label="Techniques">
@@ -928,8 +1072,8 @@ export function EditorPage() {
                       : EFFECT_UI[effect].label
                   }
                   keys={EFFECT_UI[effect].key}
-                  disabled={!here}
-                  aria-pressed={effect === 'bend' ? bendHere > 0 : effectsHere.includes(effect)}
+                  disabled={!here && !sel}
+                  aria-pressed={!sel && (effect === 'bend' ? bendHere > 0 : effectsHere.includes(effect))}
                   onClick={() => toggleEffect(effect)}
                 >
                   {EFFECT_UI[effect].symbol}
@@ -968,9 +1112,15 @@ export function EditorPage() {
         right={
           <div className="inspector">
             <p className="inspector__position" aria-live="polite">
-              Bar {cursor.bar + 1} · beat {cursor.beat + 1} · string {shown(cursor.string)}
-              {here ? ` · fret ${here.fret}` : ' · empty'}
-              {fillWarning}
+              {selected ? (
+                selectionText(selected)
+              ) : (
+                <>
+                  Bar {cursor.bar + 1} · beat {cursor.beat + 1} · string {shown(cursor.string)}
+                  {here ? ` · fret ${here.fret}` : ' · empty'}
+                  {fillWarning}
+                </>
+              )}
             </p>
             {status && <p className="inspector__status" role="status">{status}</p>}
 
@@ -1229,6 +1379,9 @@ const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[]
     keys: [
       ['0–24', 'Type a fret on the string under the cursor'],
       ['← →', 'Previous or next beat; → at the end adds a beat, then a bar'],
+      ['Shift+← Shift+→', 'Select beats (or Shift+click, or drag)'],
+      ['Esc', 'Clear the selection'],
+      ['Ctrl+↑ Ctrl+↓', 'Fret up or down (every note in the selection)'],
       ['↑ ↓', 'String above or below'],
       ['Alt+↑ Alt+↓', 'Move the note to another string'],
       ['Delete', 'Remove the note'],
@@ -1243,7 +1396,7 @@ const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[]
       ['T', 'Triplet'],
       ['I or Insert', 'Add a beat after this one'],
       ['Ctrl+Delete', 'Delete the beat'],
-      ['Ctrl+C Ctrl+V', 'Copy and paste the bar']
+      ['Ctrl+C Ctrl+V', 'Copy the selection or the bar, and paste']
     ]
   },
   {
