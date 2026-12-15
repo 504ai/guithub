@@ -61,6 +61,7 @@ import { GM_INSTRUMENTS } from '../gm.js';
 import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { Tool } from '../components/Tool.js';
+import { Fretboard } from '../components/Fretboard.js';
 import { StavesToggle } from '../components/StavesToggle.js';
 import { Mixer, toPercent, useMixer } from '../components/Mixer.js';
 import { applyStaves, canShowTab, useStaves } from '../staves.js';
@@ -72,6 +73,7 @@ type Op = (score: alphaTab.model.Score) => void;
 /** Lets a burst of edits (fast typing, held arrow keys) start one render, not several. */
 const RENDER_DELAY_MS = 30;
 const CLIP_KEY = 'guithub-bar-clip';
+const FRETBOARD_KEY = 'guithub_fretboard';
 
 /** Name, tab symbol and shortcut for each technique. Shift+T is tie because T is triplet. */
 const EFFECT_UI: Record<NoteEffect, { label: string; symbol: string; key: string }> = {
@@ -250,6 +252,11 @@ export function EditorPage() {
   const [message, setMessage] = useState('');
   const [status, setStatus] = useState('');
   const [trackDialog, setTrackDialog] = useState(false);
+  const [fretboard, setFretboard] = useState(() => localStorage.getItem(FRETBOARD_KEY) === '1');
+  const toggleFretboard = () => {
+    localStorage.setItem(FRETBOARD_KEY, fretboard ? '0' : '1');
+    setFretboard(!fretboard);
+  };
   const [saving, setSaving] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [newTrack, setNewTrack] = useState({ name: '', tuning: 0 });
@@ -599,13 +606,10 @@ export function EditorPage() {
     (score && beatAt(score, cursor)?.notes.find(n => n.string === cursor.string)) ?? null;
 
   // Decided on the fresh copy, not the rendered score, which lags an edit by the render delay.
-  const typeFret = (fret: number) =>
+  const typeFret = (fret: number, at: Cursor = cursor) =>
     apply(
-      s =>
-        beatAt(s, cursor)?.notes.some(n => n.string === cursor.string)
-          ? setFret(s, cursor, fret)
-          : addNote(s, cursor, fret),
-      `Fret ${fret} on string ${shown(cursor.string)}`
+      s => (beatAt(s, at)?.notes.some(n => n.string === at.string) ? setFret(s, at, fret) : addNote(s, at, fret)),
+      `Fret ${fret} on string ${shown(at.string)}`
     );
 
   const move = (delta: number) => {
@@ -804,6 +808,35 @@ export function EditorPage() {
   const tabPossible = !cursorStaff || canShowTab(cursorStaff);
   const tabShown = staves.tab && tabPossible;
 
+  const stepRight = () => {
+    // Past the song's last beat, as in Guitar Pro: after a note, a new beat of its
+    // length (a new bar once this one is full); after an empty beat, a new bar.
+    // Decided on the newest text (the drawn score lags), counting a fret still being typed.
+    const fresh = cursor.bar >= barCount - 1 && textRef.current ? importAlphaTex(textRef.current) : null;
+    const last = fresh && cursor.bar === fresh.masterBars.length - 1 ? beatAt(fresh, cursor) : null;
+    if (last && last.index === last.voice.beats.length - 1) {
+      const { actual, expected } = barLength(fresh!, barPos);
+      if ((last.notes.length > 0 || digits.current.text || digits.current.queued) && actual < expected) addBeat();
+      else {
+        // The new bar's beat takes the last beat's length, as a new beat does.
+        const at = cursor.bar + 1;
+        const pos = { ...cursor, bar: at, beat: 0 };
+        const op: Op = s => {
+          insertBar(s, at);
+          setDuration(s, pos, last.duration);
+        };
+        if (apply(op, `Inserted bar ${at + 1}`)) setCursor(c => ({ ...c, bar: at, beat: 0 }));
+      }
+    } else move(1);
+  };
+  /** A fretboard click: that note on the cursor's beat; a right-click also moves on. */
+  const enterFromFretboard = (string: number, fret: number, advance: boolean) => {
+    setAnchor(null);
+    setCursor(c => ({ ...c, string }));
+    if (typeFret(fret, { ...cursor, string }) && advance) stepRight();
+    surfaceRef.current?.focus({ preventScroll: true });
+  };
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if ((event.target as HTMLElement).closest('input, textarea, select, dialog')) return;
     const mod = event.ctrlKey || event.metaKey;
@@ -874,29 +907,10 @@ export function EditorPage() {
           setAnchor(null);
           move(-1);
           return true;
-        case event.key === 'ArrowRight': {
+        case event.key === 'ArrowRight':
           setAnchor(null);
-          // Past the song's last beat, as in Guitar Pro: after a note, a new beat of its
-          // length (a new bar once this one is full); after an empty beat, a new bar.
-          // Decided on the newest text (the drawn score lags), counting a fret still being typed.
-          const fresh = cursor.bar >= barCount - 1 && textRef.current ? importAlphaTex(textRef.current) : null;
-          const last = fresh && cursor.bar === fresh.masterBars.length - 1 ? beatAt(fresh, cursor) : null;
-          if (last && last.index === last.voice.beats.length - 1) {
-            const { actual, expected } = barLength(fresh!, barPos);
-            if ((last.notes.length > 0 || digits.current.text || digits.current.queued) && actual < expected) addBeat();
-            else {
-              // The new bar's beat takes the last beat's length, as a new beat does.
-              const at = cursor.bar + 1;
-              const pos = { ...cursor, bar: at, beat: 0 };
-              const op: Op = s => {
-                insertBar(s, at);
-                setDuration(s, pos, last.duration);
-              };
-              if (apply(op, `Inserted bar ${at + 1}`)) setCursor(c => ({ ...c, bar: at, beat: 0 }));
-            }
-          } else move(1);
+          stepRight();
           return true;
-        }
         case (event.key === 'ArrowUp' || event.key === 'ArrowDown') && mod:
           nudgeFrets(event.key === 'ArrowUp' ? 1 : -1);
           return true;
@@ -1097,9 +1111,20 @@ export function EditorPage() {
                 </Tool>
               ))}
             </div>
-            <Tool name="Keyboard shortcuts" keys="?" className="editor__help-button" onClick={() => helpRef.current?.showModal()}>
+            <Tool name="Fretboard" className="editor__help-button" aria-pressed={fretboard} onClick={toggleFretboard}>
+              ╫
+            </Tool>
+            <Tool name="Keyboard shortcuts" keys="?" onClick={() => helpRef.current?.showModal()}>
               ?
             </Tool>
+            {fretboard && cursorStaff && !trackHere?.isPercussion && (
+              <Fretboard
+                tuning={cursorStaff.tuning}
+                notes={beatHere?.notes ?? []}
+                cursorString={cursor.string}
+                onEnter={enterFromFretboard}
+              />
+            )}
           </div>
         }
         left={
@@ -1384,7 +1409,9 @@ const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[]
       ['↑ ↓', 'String above or below'],
       ['Alt+↑ Alt+↓', 'Move the note to another string'],
       ['Delete', 'Remove the note'],
-      ['R', 'Make the beat a rest']
+      ['R', 'Make the beat a rest'],
+      ['Click', 'On the fretboard: add that note to the beat (click more for a chord)'],
+      ['Right-click', 'On the fretboard: add that note and move to the next beat']
     ]
   },
   {

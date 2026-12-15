@@ -954,6 +954,21 @@ select {
 .editor__help-button { margin-left: auto; font-weight: 600; }
 .score-bar .editor__tools .btn--icon.music { font-size: 17px; padding: 0 5px; }
 .score-bar .editor__fret { width: 56px; padding: 3px 6px; }
+/* The fretboard takes a row of its own under the tools, so it stays pinned while editing. */
+.fretboard { flex-basis: 100%; overflow-x: auto; padding: 4px 0 2px; font-size: 11px; }
+.fretboard__string { display: grid; grid-template-columns: 22px 26px repeat(24, minmax(28px, 1fr)); min-width: 720px; }
+.fretboard__open { color: var(--text-dim); text-align: center; align-self: center; }
+.fretboard__fret {
+  position: relative; height: 16px; padding: 0; margin: 0; border: 0; border-radius: 0;
+  border-right: 1px solid var(--border-strong); background: none; cursor: pointer;
+}
+/* The string itself, thicker on the cursor's string. */
+button.fretboard__fret::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--text-faint); }
+.fretboard__string--cursor button.fretboard__fret::before { border-top: 2px solid var(--accent); }
+.fretboard__fret--open { border-right: 3px solid var(--text-dim); }
+button.fretboard__fret:hover { background: var(--btn-hover-bg); }
+.fretboard__note { position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; transform: translate(-50%, -50%); border-radius: 50%; background: var(--accent); }
+.fretboard__markers .fretboard__fret { height: auto; border-right-color: transparent; color: var(--text-faint); text-align: center; line-height: 1; }
 .editor__message { width: 220px; }
 .score-bar input {
   padding: 5px 8px;
