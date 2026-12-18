@@ -25,7 +25,7 @@ function TabGlyph() {
 
 /**
  * The rail's "Show" section: standard notation and tablature, each on or off. The last
- * one on can't be turned off. `tabUnavailable` is for a drum track, which has no tab.
+ * one on can't be turned off. `tabUnavailable` is for a track without a tuning, which has no tab.
  */
 export function StavesToggle({
   staves,
@@ -57,14 +57,14 @@ export function StavesToggle({
           className={`rail-item staves-toggle__item ${tabOn ? 'rail-item--active' : ''}`}
           aria-pressed={tabOn}
           disabled={tabUnavailable || (tabOn && !staves.notation)}
-          title={tabUnavailable ? 'Drums have no tablature' : tabOn && !staves.notation ? ONLY_ONE : undefined}
+          title={tabUnavailable ? 'This track has no tablature' : tabOn && !staves.notation ? ONLY_ONE : undefined}
           onClick={() => onChange({ ...staves, tab: !staves.tab })}
         >
           <TabGlyph />
           <span className="rail-item__name">Tablature</span>
         </button>
       </div>
-      {tabUnavailable && <p className="rail__note">Drums have no tablature.</p>}
+      {tabUnavailable && <p className="rail__note">This track has no tablature.</p>}
     </RailSection>
   );
 }

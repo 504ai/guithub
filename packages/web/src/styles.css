@@ -788,6 +788,9 @@ select {
   .score-rail--left .rail-item { width: auto; border: 1px solid var(--border); }
   .score-rail--left .rail-item--active { border-color: var(--accent-dim); }
   .score-rail--left .rail-item--active::before { display: none; }
+  /* An open drum map takes the whole row, in more columns, rather than pushing the score far down. */
+  .score-rail--left .rail-section:has(.drum-map[open]) { flex-basis: 100%; }
+  .score-rail--left .drum-map__list { columns: 4; }
   .score-rail--left .rail-item__meta { display: none; }
   .score-grid--left .score-main { grid-column: 1; }
   .score-grid--left.score-grid--right .score-rail--right { grid-column: 2; grid-row: 1 / span 2; }
@@ -1105,3 +1108,9 @@ kbd {
   border: 1px solid var(--border);
 }
 .age-key__labels { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--text-faint); }
+
+/* Drum map: the drum numbers a drum track's tab shows. */
+.drum-map summary { cursor: pointer; }
+.drum-map__list { list-style: none; margin: 6px 0 0; padding: 0 10px; font-size: 12px; column-gap: 12px; }
+.drum-map__list li { break-inside: avoid; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drum-map__id { display: inline-block; min-width: 2ch; font-variant-numeric: tabular-nums; color: var(--text-faint); }

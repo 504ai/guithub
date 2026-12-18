@@ -26,6 +26,7 @@ import {
   type BeatRange,
   deleteBar,
   deleteBeat,
+  drumId,
   durationName,
   insertBar,
   insertBeat,
@@ -62,6 +63,7 @@ import { PlayerBar, playerSettings } from '../components/PlayerBar.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { Tool } from '../components/Tool.js';
 import { StavesToggle } from '../components/StavesToggle.js';
+import { DrumMap } from '../components/DrumMap.js';
 import { Mixer, toPercent, useMixer } from '../components/Mixer.js';
 import { applyStaves, canShowTab, useStaves } from '../staves.js';
 import { applyScoreTheme, useTheme } from '../theme.js';
@@ -597,16 +599,23 @@ export function EditorPage() {
 
   const noteHere = (): alphaTab.model.Note | null =>
     (score && beatAt(score, cursor)?.notes.find(n => n.string === cursor.string)) ?? null;
+  // On a drum track the number on a tab line is the drum, and the line follows from it.
+  const drumsHere = !!score?.tracks[cursor.track]?.staves[cursor.staff]?.isPercussion;
+  const valueOf = (note: alphaTab.model.Note) => (drumsHere ? drumId(note) : note.fret);
+  const onLine = (string: number) => (drumsHere ? `line ${shown(string)}` : `string ${shown(string)}`);
+  const typedLabel = (value: number) => (drumsHere ? `Drum ${value}` : `Fret ${value} on string ${shown(cursor.string)}`);
 
   // Decided on the fresh copy, not the rendered score, which lags an edit by the render delay.
-  const typeFret = (fret: number) =>
-    apply(
-      s =>
-        beatAt(s, cursor)?.notes.some(n => n.string === cursor.string)
-          ? setFret(s, cursor, fret)
-          : addNote(s, cursor, fret),
-      `Fret ${fret} on string ${shown(cursor.string)}`
-    );
+  const typeFret = (fret: number) => {
+    let line = cursor.string;
+    const done = apply(s => {
+      if (beatAt(s, cursor)?.notes.some(n => n.string === cursor.string)) setFret(s, cursor, fret);
+      else addNote(s, cursor, fret);
+      // A drum goes to its own line; the cursor follows it there.
+      if (drumsHere) line = beatAt(s, cursor)?.notes.find(n => drumId(n) === fret)?.string ?? line;
+    }, typedLabel(fret));
+    if (done && line !== cursor.string) setCursor(c => ({ ...c, string: line }));
+  };
 
   const move = (delta: number) => {
     if (!score) return;
@@ -665,7 +674,7 @@ export function EditorPage() {
     if (sel) apply(s => shiftFrets(s, sel, delta), `Moved the frets ${word}`);
     else {
       const note = noteHere();
-      if (note) apply(s => setFret(s, cursor, note.fret + delta), `Fret ${note.fret + delta} on string ${shown(cursor.string)}`);
+      if (note) apply(s => setFret(s, cursor, valueOf(note) + delta), typedLabel(valueOf(note) + delta));
     }
   };
   const addBeat = () => {
@@ -841,7 +850,8 @@ export function EditorPage() {
         );
       };
       // Two digits within half a second make 10-24; one digit commits after the pause.
-      if (d.text.length === 2 || Number(d.text) > 2) commit();
+      // Drum numbers run 27-87 (and up to 127), so drums wait for a second or third digit.
+      if (drumsHere ? Number(d.text) >= 27 || d.text.length === 3 : d.text.length === 2 || Number(d.text) > 2) commit();
       else {
         d.timer = window.setTimeout(commit, SECOND_DIGIT_MS);
         d.flush = commit;
@@ -1041,13 +1051,13 @@ export function EditorPage() {
               <span className="editor__sep" />
               <input
                 className="editor__fret"
-                aria-label="Fret"
-                title="Fret (type a number)"
-                placeholder="fret"
+                aria-label={drumsHere ? 'Drum' : 'Fret'}
+                title={drumsHere ? 'Drum number (see the drum map)' : 'Fret (type a number)'}
+                placeholder={drumsHere ? 'drum' : 'fret'}
                 type="number"
                 min={0}
-                max={30}
-                value={here?.fret ?? ''}
+                max={drumsHere ? 127 : 30}
+                value={here ? valueOf(here) : ''}
                 onChange={event => event.target.value !== '' && typeFret(Number(event.target.value))}
               />
               <Tool name={sel ? 'Clear the selected notes' : 'Delete note'} keys="Delete" onClick={() => clearNotes(() => apply(s => deleteNote(s, cursor), 'Deleted note'))} disabled={!here && !sel}>⌫</Tool>
@@ -1123,6 +1133,7 @@ export function EditorPage() {
                 }
               }}
             />
+            {drumsHere && <DrumMap />}
           </>
         }
         right={
@@ -1132,8 +1143,8 @@ export function EditorPage() {
                 selectionText(selected)
               ) : (
                 <>
-                  Bar {cursor.bar + 1} · beat {cursor.beat + 1} · string {shown(cursor.string)}
-                  {here ? ` · fret ${here.fret}` : ' · empty'}
+                  Bar {cursor.bar + 1} · beat {cursor.beat + 1} · {onLine(cursor.string)}
+                  {here ? ` · ${drumsHere ? 'drum' : 'fret'} ${valueOf(here)}` : ' · empty'}
                   {fillWarning}
                 </>
               )}
@@ -1377,6 +1388,7 @@ const SHORTCUTS: readonly { title: string; keys: readonly [string, string][] }[]
     title: 'Notes',
     keys: [
       ['0–24', 'Type a fret on the string under the cursor'],
+      ['27–87', 'On a drum track: type a drum number (the drum map lists them)'],
       ['← →', 'Previous or next beat; → at the end adds a beat, then a bar'],
       ['Shift+← Shift+→', 'Select beats (or Shift+click, or drag)'],
       ['Esc', 'Clear the selection'],

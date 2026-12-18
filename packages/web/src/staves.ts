@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import type * as alphaTab from '@coderline/alphatab';
+import { placeAllDrums } from '@guithub/core';
 
 /** Which staves a score page draws. At least one is always on. */
 export interface Staves {
@@ -32,9 +33,9 @@ export function useStaves(): [Staves, (next: Staves) => void] {
   return [staves, set];
 }
 
-/** Drums and instruments without a tuning have no tablature to draw. */
+/** Instruments without a tuning have no tablature to draw. Drums have tab lines, with a drum number on them. */
 export function canShowTab(staff: alphaTab.model.Staff): boolean {
-  return !staff.isPercussion && staff.tuning.length > 0;
+  return staff.tuning.length > 0;
 }
 
 /**
@@ -42,9 +43,12 @@ export function canShowTab(staff: alphaTab.model.Staff): boolean {
  * staff allows it, so this is what decides (with `StaveProfile.Default`). A staff that
  * can't have tablature keeps its notation, so it is never left with nothing.
  *
+ * Drum hits go on their tab lines too, since a score alphaTab loads itself has them all on one.
+ *
  * This changes only the score object being drawn; the saved text is never exported from it.
  */
 export function applyStaves(score: alphaTab.model.Score, staves: Staves): void {
+  placeAllDrums(score);
   for (const track of score.tracks) {
     for (const staff of track.staves) {
       const tab = staves.tab && canShowTab(staff);

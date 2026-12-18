@@ -1,16 +1,21 @@
 import * as alphaTab from '@coderline/alphatab';
+import { placeAllDrums } from './drums.js';
 
 /** The score as alphaTex text: the stored, editable form of every version. */
 export function exportAlphaTex(score: alphaTab.model.Score): string {
   return new alphaTab.exporter.AlphaTexExporter().exportToString(score);
 }
 
-/** Parses alphaTex text. Throws with alphaTab's first diagnostic when the text is invalid. */
+/**
+ * Parses alphaTex text. Throws with alphaTab's first diagnostic when the text is invalid.
+ * Drum hits are put on their tab lines, which alphaTex doesn't store.
+ */
 export function importAlphaTex(text: string): alphaTab.model.Score {
   const importer = new alphaTab.importer.AlphaTexImporter();
   importer.initFromString(text, new alphaTab.Settings());
+  let score: alphaTab.model.Score;
   try {
-    return importer.readScore();
+    score = importer.readScore();
   } catch (error) {
     const first = [
       ...(importer.lexerDiagnostics?.items ?? []),
@@ -19,6 +24,8 @@ export function importAlphaTex(text: string): alphaTab.model.Score {
     ][0];
     throw new Error(first ? `alphaTex line ${first.start?.line}: ${first.message.slice(0, 200)}` : String(error));
   }
+  placeAllDrums(score);
+  return score;
 }
 
 /**

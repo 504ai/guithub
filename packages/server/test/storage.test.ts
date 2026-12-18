@@ -74,7 +74,7 @@ describe('commitVersion', () => {
     expect(provenance).toMatchObject({
       originalFilename: 'song-a.gp',
       uploadedAt: '2026-01-05T10:00:00.000Z',
-      canonicalFormat: 1
+      canonicalFormat: 2
     });
     expect(provenance?.originalSha256).toMatch(/^[0-9a-f]{64}$/);
   });

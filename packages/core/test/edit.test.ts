@@ -28,6 +28,7 @@ import {
   deleteBeat,
   deleteNote,
   diffSongs,
+  drumId,
   exportAlphaTex,
   importAlphaTex,
   insertBar,
@@ -211,12 +212,6 @@ describe('refusals', () => {
     const score = importAlphaTex(text);
     expect(() => edit(score)).toThrow(EditError);
   };
-  it('refuses drum tracks', () => {
-    const score = importAlphaTex(atex('song-b-complex.atex'));
-    expect(() => setRest(score, { track: 1, staff: 0, bar: 0, voice: 0, beat: 0 })).toThrow(
-      "Drum tracks can't be edited yet."
-    );
-  });
   it('refuses missing positions', () => {
     refuse(SONG_A, s => setFret(s, at(99, 0), 1));
     refuse(SONG_A, s => setFret(s, { ...at(0, 0), track: 9 }, 1));
@@ -304,11 +299,9 @@ describe('durations', () => {
     expect(off[0]![2]).toMatch(/^v0: 4\[6\/3\] 4t3:2\[6\/5\]/);
   });
 
-  it('refuses durations the editor does not offer, and drums', () => {
+  it('refuses durations the editor does not offer', () => {
     const score = importAlphaTex(SONG_B);
     expect(() => setDuration(score, beatAt(0, 0), 128 as alphaTab.model.Duration)).toThrow(EditError);
-    expect(() => toggleDot(score, beatAt(0, 0, 1))).toThrow(EditError);
-    expect(() => insertBeat(score, beatAt(0, 0, 1))).toThrow(EditError);
   });
 });
 
@@ -497,11 +490,12 @@ describe('copy and paste', () => {
     stable(score);
   });
 
-  it('refuses another string count, drums and unreadable clips', () => {
+  it('refuses another string count, drums into guitar and back, and unreadable clips', () => {
     const score = importAlphaTex(SONG_B);
     const clip = copyBar(score, { track: 0, staff: 0, bar: 0 });
-    expect(() => pasteBar(score, { track: 1, staff: 0, bar: 0 }, clip)).toThrow(EditError);
-    expect(() => copyBar(score, { track: 1, staff: 0, bar: 0 })).toThrow(EditError);
+    expect(() => pasteBar(score, { track: 1, staff: 0, bar: 0 }, clip)).toThrow('Only drums paste into a drum track.');
+    const drums = copyBar(score, { track: 1, staff: 0, bar: 0 });
+    expect(() => pasteBar(score, { track: 0, staff: 0, bar: 1 }, drums)).toThrow("Drums don't paste into this track.");
     const a = importAlphaTex(SONG_A);
     const guitar = copyBar(a, { track: 0, staff: 0, bar: 0 });
     expect(() => pasteBar(a, { track: 1, staff: 0, bar: 0 }, guitar)).toThrow(EditError);
@@ -709,8 +703,8 @@ describe('techniques', () => {
     refuse(s => toggleNoteEffect(s, at(0, 0), 'wah' as 'tie'));
     refuse(s => setBend(s, at(0, 0), 3 as 2));
     refuse(s => noteEffects(s, at(0, 0, 4)));
-    expect(() => toggleNoteEffect(importAlphaTex(SONG_B), at(0, 0, 1, 1), 'ghost')).toThrow(
-      "Drum tracks can't be edited yet."
+    expect(() => toggleNoteEffect(importAlphaTex(SONG_B), at(0, 0, 1, 1), 'vibrato')).toThrow(
+      "Drum hits don't have that technique."
     );
   });
 });
@@ -1062,5 +1056,51 @@ describe('ranges', () => {
       [0, 3, 'v0: 8[6/3] 8[5/5] 4[5/7] 4[5/5] 8[6/3] 8[6/5] 8[5/3] 8[6/3] 8[6/5] 8[6/5] 8[5/3] 8[5/3] 8[5/5v1] 8[5/5]']
     ]);
     applied(SONG_A, s => pasteClip(s, R(3, 1, 3, 1).from, clip));
+  });
+});
+
+describe('drums', () => {
+  // song-b's drum track (track 1) opens with a kick (35), on the bottom line (string 1), then a hi-hat (42) on the top (6).
+  const drumLines = (score: Score, bar: number, beat: number) =>
+    score.tracks[1]!.staves[0]!.bars[bar]!.voices[0]!.beats[beat]!.notes.map(n => `${drumId(n)}@${n.string}`).sort();
+
+  it('puts each drum on its own tab line, also after a round trip', () => {
+    const score = importAlphaTex('\\track "D"\n\\instrument percussion\n:4 (36 42 38) 49 |');
+    const lines = score.tracks[0]!.staves[0]!.bars[0]!.voices[0]!.beats.map(b =>
+      b.notes.map(n => `${drumId(n)}@${n.string}`).sort().join(' ')
+    );
+    expect(lines).toEqual(['36@1 38@4 42@6', '49@6']);
+    expect(exportAlphaTex(importAlphaTex(exportAlphaTex(score)))).toBe(exportAlphaTex(score));
+  });
+
+  it('types a drum number to add a hit on an empty line, or change the hit on that line', () => {
+    const added = applied(SONG_B, s => addNote(s, at(0, 0, 6, 1), 42));
+    expect(drumLines(added, 0, 0)).toEqual(['35@1', '42@6']);
+    const changed = applied(SONG_B, s => setFret(s, at(0, 0, 1, 1), 36));
+    expect(drumLines(changed, 0, 0)).toEqual(['36@1']);
+    // A snare typed on the top line goes to the snare's line.
+    const moved = applied(SONG_B, s => addNote(s, at(0, 0, 6, 1), 38));
+    expect(drumLines(moved, 0, 0)).toEqual(['35@1', '38@4']);
+  });
+
+  it('writes drum numbers, not list positions, so a new drum leaves later bars alone', () => {
+    const before = lines(importAlphaTex(SONG_B))[1]!;
+    expect(before[0]).toContain('!35');
+    const c = changed(SONG_B, s => addNote(s, at(0, 0, 4, 1), 57));
+    expect(c.map(([t, b]) => [t, b])).toEqual([[1, 0]]);
+  });
+
+  it('copies and pastes drum bars', () => {
+    const after = applied(SONG_B, s => pasteBar(s, { track: 1, staff: 0, bar: 1 }, copyBar(s, { track: 1, staff: 0, bar: 4 })));
+    expect(lines(after)[1]![1]).toBe(lines(importAlphaTex(SONG_B))[1]![4]);
+  });
+
+  it('refuses unknown drums, fret moves and string moves on drums', () => {
+    expect(() => addNote(importAlphaTex(SONG_B), at(0, 0, 6, 1), 5)).toThrow("5 isn't a drum number.");
+    expect(() => addNote(importAlphaTex(SONG_B), at(0, 0, 6, 1), 35)).toThrow('This beat already has drum 35.');
+    refused(SONG_B, s => setString(s, at(0, 0, 1, 1), 3));
+    refused(SONG_B, s => setBend(s, at(0, 0, 1, 1), 1));
+    refused(SONG_B, s => shiftFrets(s, { from: beatAt(0, 0, 1), to: beatAt(0, 1, 1) }, 1));
+    expect(drumLines(applied(SONG_B, s => toggleNoteEffect(s, at(0, 0, 1, 1), 'ghost')), 0, 0)).toEqual(['35@1']);
   });
 });

@@ -1,5 +1,6 @@
 import * as alphaTab from '@coderline/alphatab';
 import { exportAlphaTex, importAlphaTex } from './alphatex.js';
+import { drumArticulation, drumId, placeDrums } from './drums.js';
 
 type Score = alphaTab.model.Score;
 type Bar = alphaTab.model.Bar;
@@ -48,7 +49,6 @@ export interface BarPosition {
 
 function barAt(score: Score, pos: BarPosition): Bar {
   const staff = score.tracks[pos.track]?.staves[pos.staff];
-  if (staff?.isPercussion) throw new EditError("Drum tracks can't be edited yet.");
   const bar = staff?.bars[pos.bar];
   if (!staff || !bar) throw new EditError('That bar no longer exists.');
   if (staff.tuning.length === 0) throw new EditError('This track has no tab strings to edit.');
@@ -127,9 +127,33 @@ function settle(score: Score): void {
   }
 }
 
-/** Sets the fret of the note and of every note tied to it (tied notes share one fret). */
+function isDrums(score: Score, pos: BarPosition): boolean {
+  return score.tracks[pos.track]?.staves[pos.staff]?.isPercussion ?? false;
+}
+
+/** On a drum staff the number typed is the drum (Guitar Pro's drum numbers); its line follows from it. */
+function drumIndex(score: Score, pos: BarPosition, id: number, beat: Beat, except?: Note): number {
+  const drum = drumArticulation(id);
+  if (!drum) throw new EditError(`${id} isn't a drum number. The drum map lists them.`);
+  if (beat.notes.some(n => n !== except && drumId(n) === id)) throw new EditError(`This beat already has drum ${id}.`);
+  return score.tracks[pos.track]!.getOrRegisterPercussionArticulation(drum);
+}
+
+function refuseOnDrums(score: Score, pos: BarPosition, what: string): void {
+  if (isDrums(score, pos)) throw new EditError(`Drum hits don't have ${what}.`);
+}
+
+/**
+ * Sets the fret of the note and of every note tied to it (tied notes share one fret).
+ * On drums it changes which drum the hit is, which can move it to another line.
+ */
 export function setFret(score: Score, pos: NotePosition, fret: number): void {
   const note = noteAt(score, pos);
+  if (isDrums(score, pos)) {
+    note.percussionArticulation = drumIndex(score, pos, fret, note.beat, note);
+    placeDrums(note.beat);
+    return;
+  }
   checkFret(fret);
   for (const n of tieChain(note)) n.fret = fret;
 }
@@ -139,6 +163,7 @@ export function setFret(score: Score, pos: NotePosition, fret: number): void {
  * note moves together with its whole tie chain, or nothing moves.
  */
 export function setString(score: Score, pos: NotePosition, toString: number): void {
+  if (isDrums(score, pos)) throw new EditError("A drum hit's line follows from the drum: type another number to change it.");
   const note = noteAt(score, pos);
   const count = score.tracks[pos.track]!.staves[pos.staff]!.tuning.length;
   if (!Number.isInteger(toString) || toString < 1 || toString > count) {
@@ -173,12 +198,18 @@ export function addNote(score: Score, pos: NotePosition, fret: number): void {
   if (beat.hasNoteOnString(pos.string)) {
     throw new EditError(`String ${displayString(score, pos)} already has a note on this beat.`);
   }
-  checkFret(fret);
   const note = new alphaTab.model.Note();
   note.string = pos.string;
-  note.fret = fret;
+  if (isDrums(score, pos)) {
+    note.fret = NaN;
+    note.percussionArticulation = drumIndex(score, pos, fret, beat);
+  } else {
+    checkFret(fret);
+    note.fret = fret;
+  }
   beat.isEmpty = false;
   beat.addNote(note);
+  if (isDrums(score, pos)) placeDrums(beat);
   settle(score);
 }
 
@@ -419,6 +450,8 @@ export function deleteBar(score: Score, barIndex: number): void {
 /** A copied bar: JSON-serialisable; treat it as opaque. */
 export interface BarClip {
   strings: number;
+  /** A copy from a drum track, which pastes only into one. */
+  drums?: boolean;
   /** alphaTex of a small score holding the copied bars. */
   tex: string;
   /**
@@ -489,6 +522,9 @@ export type NoteEffect =
   | 'accent'
   | 'staccato'
   | 'tie';
+
+/** The techniques a drum hit can have. */
+export const DRUM_EFFECTS: readonly NoteEffect[] = ['dead', 'ghost', 'accent', 'staccato'];
 
 export const NOTE_EFFECTS: readonly NoteEffect[] = [
   'hammer',
@@ -568,6 +604,7 @@ function clearSlideToNext(note: Note): void {
 export function toggleNoteEffect(score: Score, pos: NotePosition, effect: NoteEffect): void {
   const note = noteAt(score, pos);
   if (!NOTE_EFFECTS.includes(effect)) throw new EditError('That technique is not available.');
+  if (!DRUM_EFFECTS.includes(effect)) refuseOnDrums(score, pos, 'that technique');
   const on = !hasEffect(note, effect);
   setEffect(score, note, pos, effect, on);
   settle(score);
@@ -672,6 +709,7 @@ function setBendOn(note: Note, semitones: number): void {
 
 /** 0 removes the bend, 1 = half bend, 2 = full bend (bend up, hold). */
 export function setBend(score: Score, pos: NotePosition, semitones: 0 | 1 | 2): void {
+  refuseOnDrums(score, pos, 'bends');
   const note = noteAt(score, pos);
   if (semitones !== 0 && semitones !== 1 && semitones !== 2) throw new EditError('A bend is 0, 1 or 2 semitones.');
   setBendOn(note, semitones);
@@ -1136,6 +1174,7 @@ export function toggleRangeEffect(score: Score, range: BeatRange, effect: NoteEf
 
 /** Moves every fret in the range up or down by `delta`; refused if any would leave the neck. */
 export function shiftFrets(score: Score, range: BeatRange, delta: number): void {
+  if (isDrums(score, range.from)) throw new EditError("Drum hits don't have frets to shift.");
   const seen = new Set<Note>();
   const notes: Note[] = [];
   // Tied notes share one fret, so a chain moves together, even past the range.
@@ -1172,6 +1211,9 @@ export function copyRange(score: Score, range: BeatRange): BarClip {
   const miniStaff = new alphaTab.model.Staff();
   track.addStaff(miniStaff);
   miniStaff.stringTuning.tunings = [...staff.tuning];
+  miniStaff.isPercussion = staff.isPercussion;
+  // Drum notes point into their track's drum list, so the clip carries that list.
+  track.percussionArticulations = [...staff.track.percussionArticulations];
   const moved: Beat[] = [];
   for (let b = start.bar; b <= end.bar; b++) {
     const bar = staff.bars[b]!;
@@ -1203,7 +1245,12 @@ export function copyRange(score: Score, range: BeatRange): BarClip {
     }
   }
   mini.finish(new alphaTab.Settings());
-  return { strings: staff.tuning.length, tex: exportAlphaTex(mini), ...(whole ? {} : { beats: true }) };
+  return {
+    strings: staff.tuning.length,
+    tex: exportAlphaTex(mini),
+    ...(whole ? {} : { beats: true }),
+    ...(staff.isPercussion ? { drums: true } : {})
+  };
 }
 
 /**
@@ -1215,6 +1262,9 @@ export function pasteClip(score: Score, pos: BeatPosition, clip: BarClip): void 
   const bar = barAt(score, pos);
   const staff = bar.staff;
   const strings = staff.tuning.length;
+  if (!!clip?.drums !== staff.isPercussion) {
+    throw new EditError(staff.isPercussion ? 'Only drums paste into a drum track.' : "Drums don't paste into this track.");
+  }
   if (clip?.strings !== strings) {
     throw new EditError(`The copy is from a ${clip?.strings}-string track; this one has ${strings} strings.`);
   }
@@ -1225,6 +1275,19 @@ export function pasteClip(score: Score, pos: BeatPosition, clip: BarClip): void 
     // fall through
   }
   if (!bars?.length) throw new EditError("The copy can't be read.");
+  if (staff.isPercussion) {
+    // Re-point each hit from the clip's drum list into this track's.
+    const from = bars[0]!.staff.track.percussionArticulations;
+    for (const b of bars) {
+      for (const v of b.voices) {
+        for (const beat of v.beats) {
+          for (const n of beat.notes) {
+            n.percussionArticulation = staff.track.getOrRegisterPercussionArticulation(from[n.percussionArticulation]!);
+          }
+        }
+      }
+    }
+  }
   // The clip's small score starts with the default instrument; keep the track's own.
   for (const from of bars) {
     for (const voice of from.voices) {
