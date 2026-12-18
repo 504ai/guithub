@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { addTrack, barFileContent, canonicalizeScore, exportAlphaTex, importAlphaTex, removeTrack } from '@guithub/core';
+import { addNote, addTrack, barFileContent, canonicalizeScore, exportAlphaTex, importAlphaTex, removeTrack } from '@guithub/core';
 import { buildApp } from '../src/app.js';
 import { openDatabase, type Db } from '../src/db.js';
 import { createUser, findUserByUsername } from '../src/auth.js';
@@ -128,7 +128,8 @@ async function firstTrackBlame(cookie: string, slug: string, commit: string): Pr
  * one trailing bar is added, standing in for the old canonical text spelling things
  * differently from alphaTex (drum ids, palm-mute lengths, trailing empty bars).
  */
-async function commitLegacy(path: string, fixture: string, spelling: string): Promise<string> {
+/** A version written by older code: `spelling` marks its canonical lines; `format` stamps an older canonical format. */
+async function commitLegacy(path: string, fixture: string, spelling: string, format?: number): Promise<string> {
   const [owner, slug] = path.split('/') as [string, string];
   const repoDir = repoDirFor(dataDir, getSongByPath(db, owner, slug)!.id);
   const bytes = await readFile(join(FIXTURES, fixture));
@@ -147,14 +148,19 @@ async function commitLegacy(path: string, fixture: string, spelling: string): Pr
     });
   }
   const root = await writeTree(repoDir, [
-    { mode: '100644', type: 'blob', hash: await blob(canonical.songJson), name: 'song.json' },
+    {
+      mode: '100644',
+      type: 'blob',
+      hash: await blob(format === undefined ? canonical.songJson : canonical.songJson.replace(/"tabvc": ?\d+/, `"tabvc": ${format}`)),
+      name: 'song.json'
+    },
     {
       mode: '100644',
       type: 'blob',
       hash: await blob(barFileContent(canonical.structure)),
       name: 'structure.tab'
     },
-    { mode: '100644', type: 'blob', hash: await blob(bytes), name: 'original.gp' },
+    { mode: '100644', type: 'blob', hash: await blob(bytes), name: fixture.endsWith('.atex') ? 'song.atex' : 'original.gp' },
     {
       mode: '100644',
       type: 'blob',
@@ -249,13 +255,13 @@ describe('editing in the browser', () => {
     score.tracks.reverse();
     score.tracks.forEach((t, i) => (t.index = i));
     // With drums first, the mid-song `\tempo 140` before a quoted drum note reads back as a
-    // labelled tempo and the note is lost: the server must refuse rather than store that.
+    // labelled tempo (alphaTab 1.8) or doesn't parse (1.9): the server must refuse rather than store that.
     const lossy = await call(alice, 'POST', `/api/songs/${slug}/edits`, {
       baseCommit: opened.commit,
       atex: exportAlphaTex(score)
     });
     expect(lossy.statusCode).toBe(400);
-    expect(lossy.json().error).toContain('reads this edit back differently');
+    expect(lossy.json().error).toMatch(/reads this edit back differently|Could not read/);
     expect((await call(alice, 'GET', `/api/songs/${slug}`)).json().versions).toHaveLength(1);
   });
 
@@ -343,6 +349,22 @@ describe('editing in the browser', () => {
     const authors = await firstTrackBlame(alice, slug, saved.json().commit as string);
     expect(authors).not.toContain('GuitHub');
     expect(authors.filter(name => name === 'Alice')).toHaveLength(1);
+  });
+
+  it('converts a song stored in an older canonical format once, so a drum edit changes one bar', async () => {
+    const alice = await user('alice', true);
+    const slug = await createSong(alice, 'Old Drums');
+    await commitLegacy(slug, 'song-b-complex.atex', ' old-format', 1);
+    const opened = (await call(alice, 'POST', `/api/songs/${slug}/editable`)).json();
+    const score = importAlphaTex(opened.atex as string);
+    addNote(score, { track: 1, staff: 0, bar: 0, voice: 0, beat: 0, string: 6 }, 42);
+    const saved = await call(alice, 'POST', `/api/songs/${slug}/edits`, { baseCommit: opened.commit, atex: exportAlphaTex(score) });
+    expect(saved.statusCode).toBe(201);
+
+    const versions = (await call(alice, 'GET', `/api/songs/${slug}`)).json().versions as Array<{ commit: string; conversion: boolean }>;
+    expect(versions.map(v => v.conversion)).toEqual([false, true, false]);
+    const diff = await call(alice, 'GET', `/api/songs/${slug}/diff?from=${versions[1]!.commit}&to=${versions[0]!.commit}`);
+    expect(barsChanged(diff.json().diff)).toBe(1);
   });
 
   it('converts an old song before an upload lands on it', async () => {

@@ -3,7 +3,7 @@ import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { z } from 'zod';
-import { diffSongs, type CanonicalSong } from '@guithub/core';
+import { CANONICAL_FORMAT_VERSION, diffSongs, type CanonicalSong } from '@guithub/core';
 import type { BandRole, Db, OwnedSongRow } from './db.js';
 import {
   SESSION_COOKIE,
@@ -72,7 +72,9 @@ import { blameTrack, listVersions, readTextAt } from './history.js';
 import { resolveRef } from './git.js';
 import {
   ACCEPTED_EXTENSIONS,
+  ATEX_PATH,
   CONVERSION_AUTHOR,
+  SONG_JSON,
   MAIN_REF,
   UploadError,
   blankAlphaTex,
@@ -525,14 +527,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   /**
    * A song stored before the editor has canonical text derived from its upload; edits
-   * derive it from alphaTex, which spells some things differently. Converting once, as a
-   * system commit that blame skips, keeps the next upload's or edit's diff to real changes.
+   * derive it from alphaTex, which spells some things differently. A song stored under an
+   * older canonical format (e.g. drums as list positions, not drum numbers) differs too.
+   * Converting once, as a system commit that blame skips, keeps the next upload's or edit's
+   * diff to real changes.
    */
   async function convertIfNeeded(song: OwnedSongRow, userId: string): Promise<void> {
     const repoDir = repoDirFor(dataDir, song.id);
     const tip = await resolveRef(repoDir, MAIN_REF);
-    if (!tip || (await readAlphaTexAt(repoDir, tip)) !== null) return;
-    const original = await readOriginalAt(repoDir, tip);
+    if (!tip) return;
+    const atex = await readAlphaTexAt(repoDir, tip);
+    let original: { bytes: Buffer; filename: string } | null;
+    if (atex === null) original = await readOriginalAt(repoDir, tip);
+    else if (JSON.parse((await readTextAt(repoDir, tip, SONG_JSON)) ?? '{}').tabvc < CANONICAL_FORMAT_VERSION) {
+      original = { bytes: Buffer.from(atex, 'utf8'), filename: ATEX_PATH };
+    } else return;
     if (!original) return;
     try {
       const result = await commitVersion({

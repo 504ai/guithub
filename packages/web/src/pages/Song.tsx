@@ -7,6 +7,7 @@ import { PlayerBar } from '../components/PlayerBar.js';
 import { Menu } from '../components/Menu.js';
 import { RailSection, ScoreLayout } from '../components/ScoreLayout.js';
 import { StavesToggle } from '../components/StavesToggle.js';
+import { DrumMap } from '../components/DrumMap.js';
 import { Mixer, useMixer } from '../components/Mixer.js';
 import { useStaves } from '../staves.js';
 import { exactTime, formatTuning, initials, relativeTime } from '../format.js';
@@ -222,6 +223,7 @@ export function SongPage() {
             <StavesToggle staves={staves} onChange={setStaves} />
             {tracksRail}
             {metadata && <Mixer tracks={metadata.tracks} mixer={mixer} />}
+            {metadata?.tracks.some(t => t.isPercussion) && <DrumMap />}
           </>
         ) : undefined
       }

@@ -1,4 +1,5 @@
 import * as alphaTab from '@coderline/alphatab';
+import { drumId } from './drums.js';
 import {
   CANONICAL_FORMAT_VERSION,
   type CanonicalSong,
@@ -317,8 +318,9 @@ function renderBeat(bar: Bar, beat: Beat): string {
   return token;
 }
 
-/** Stable ordering: by string, then fret, then percussion articulation. */
+/** Stable ordering: by string, then fret; drum hits by drum number only (their line is derived). */
 function compareNotes(a: Note, b: Note): number {
+  if (a.beat.voice.bar.staff.isPercussion) return drumId(a) - drumId(b);
   if (a.string !== b.string) return a.string - b.string;
   if (a.fret !== b.fret) return a.fret - b.fret;
   return a.percussionArticulation - b.percussionArticulation;
@@ -353,7 +355,7 @@ function beatFlags(beat: Beat): string {
 function renderNote(bar: Bar, note: Note): string {
   let token: string;
   if (bar.staff.isPercussion) {
-    token = `!${note.percussionArticulation}`;
+    token = `!${drumId(note)}`;
   } else {
     // alphaTab numbers strings with 1 = highest pitch. Guitar Pro, tab notation and
     // every musician call the low E of a 6-string the 6th string, so flip it: the

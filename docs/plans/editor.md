@@ -43,7 +43,7 @@ The canonical text matches exactly for only 10 of 293 files. Once the harmless d
 filtered out, very little real loss remains:
 - Harmless (how the data is stored, not the music):
   - Drum notes: GP5 stores the GP7 default articulation id (`!42`), alphaTex stores an index
-    (`!0`). The notes inside a drum chord are also reordered.
+    (`!0`). The notes inside a drum chord are also reordered. (Fixed in canonical format 2: canonical writes the drum number either way.)
   - `durationPercent` 0 (or junk values like 1e103) on palm-muted notes is dropped.
   - MIDI channels are renumbered.
   - Rests in empty bars change length.

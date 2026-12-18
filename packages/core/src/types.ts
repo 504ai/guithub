@@ -7,7 +7,7 @@
  */
 
 /** Bumped whenever the canonical grammar changes in a way that alters output bytes. */
-export const CANONICAL_FORMAT_VERSION = 1;
+export const CANONICAL_FORMAT_VERSION = 2;
 
 export interface CanonicalTrack {
   /** Repo-relative path, e.g. `tracks/01-guitar-1.tab`. */

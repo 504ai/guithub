@@ -13,7 +13,7 @@
     "disable-user": "node dist/cli/disable-user.js"
   },
   "dependencies": {
-    "@coderline/alphatab": "^1.8.4",
+    "@coderline/alphatab": "^1.9.0",
     "@fastify/cookie": "^11.0.2",
     "@fastify/multipart": "^9.0.3",
     "@fastify/rate-limit": "^11.2.0",
